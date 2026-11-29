@@ -80,15 +80,17 @@ export function resolveBlockInteraction(bot, block, { eye = interactionEye(bot),
     if (!Number.isFinite(reach) || reach <= 0) throw new RangeError('Interaction reach must be positive and finite.');
     const shapes = shapesFor(block);
     if (!shapes.length) return outcome('blocked', 'Target has no interactable surface.');
-    if (shapes === SELECTION_CUBE && samePosition(
-        { x: Math.floor(eye.x), y: Math.floor(eye.y), z: Math.floor(eye.z) }, block.position)) {
-        // An eye inside shapeless tall grass has no outward-facing candidate.
-        // Native's replaceable-plant center fallback remains valid in this
-        // already-loaded target cell; no other voxel lies before the target.
-        const aim = block.position.offset(0.5, 0.5, 0.5);
+    const local = ['x', 'y', 'z'].map(axis => eye[axis] - block.position[axis]);
+    if (samePosition({ x: Math.floor(eye.x), y: Math.floor(eye.y), z: Math.floor(eye.z) }, block.position) &&
+        (shapes === SELECTION_CUBE || shapes.some(shape => local.every((value, i) => value > shape[i] && value < shape[i + 3])))) {
+        // An eye inside the target (shapeless tall grass, or ice that froze
+        // around the head) has no outward-facing candidate, and the client's
+        // ray hits the block it starts in. No other voxel lies before it.
+        let aim = block.position.offset(0.5, 0.5, 0.5);
+        if (!aim.minus(eye).norm()) aim = block.position.offset(0.5, 1, 0.5);
         const distance = eye.distanceTo(aim);
         return distance <= reach ? { status: 'ready', aim, face: 1, distance, reason: null }
-            : outcome('blocked', 'Plant aim point is out of reach.');
+            : outcome('blocked', 'Target aim point is out of reach.');
     }
     if (direction) {
         if (!direction.norm()) return outcome('unknown', 'Interaction view direction is unknown.');

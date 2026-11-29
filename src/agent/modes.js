@@ -17,6 +17,7 @@ const MELEE_RETREAT_DISTANCE = 8;
 const CORNERED_FIGHT_DISTANCE = 3;
 const RANGED_RETREAT_HEALTH = 10;
 const failedRetreats = new WeakMap();
+const failedFlights = new WeakMap();
 const terrainRevisions = new WeakMap();
 
 // A failed retreat is retried after the bot moves, the terrain changes, it takes
@@ -29,6 +30,16 @@ function encounterKey(bot, enemies) {
         enemies.map(enemy => enemy.id).sort().join(';');
 }
 
+// The critical-health flight is retried only once the bot has moved or the
+// nearby terrain has changed. Damage arrives every second or so while health is
+// critical; when moveAway failed at once from the same cell, the flight re-fired
+// on every 300 ms update (18-28 times in 60 s, mindcraft-qa seeded-glass,
+// 2026-11-28). Being knocked into another cell by an attacker allows a retry.
+function flightKey(bot) {
+    const p = bot.entity.position;
+    return `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}:${terrainRevisions.get(bot) ?? 0}`;
+}
+
 function imminentThreats(bot, enemies) {
     const recentlyDamaged = Number.isFinite(bot.lastDamageTime) && Date.now() - bot.lastDamageTime <= RANGED_RETREAT_DAMAGE_MS;
     return enemies.filter(enemy => {
@@ -38,9 +49,23 @@ function imminentThreats(bot, enemies) {
     });
 }
 
+// Vanilla kicks a client for spam once its chat counter (+20 per message, -1
+// per tick) passes 200: about ten messages sent faster than one per second.
+// Modes update every 300 ms and a failing reflex re-fires on each update, so a
+// repeated "I'm dying!" got the bot kicked (mindcraft-qa seeded-glass,
+// 2026-11-28). Narration is throttled in game chat only; the behavior log keeps
+// every line.
+const NARRATION_INTERVAL_MS = 2000;
+const NARRATION_REPEAT_MS = 30000;
+const lastNarration = new WeakMap();
+
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
     if (agent.shut_up || !settings.narrate_behavior) return;
+    const now = Date.now();
+    const last = lastNarration.get(agent);
+    if (last && (now - last.at < NARRATION_INTERVAL_MS || last.message === message && now - last.at < NARRATION_REPEAT_MS)) return;
+    lastNarration.set(agent, { at: now, message });
     agent.openChat(message);
 }
 
@@ -104,6 +129,11 @@ const modes_list = [
                 if (skills.ownsNavigationHazardRecovery(bot)) return;
                 execute(this, agent, () => skills.escapeHazard(bot), -1, modeDecision(this, bot, 'submerged'));
             }
+            else if (hazard === 'suffocation') {
+                if (skills.ownsNavigationHazardRecovery(bot)) return;
+                execute(this, agent, () => skills.escapeHazard(bot), -1,
+                    modeDecision(this, bot, 'hazard_egress', { hazard, blockAbove: blockAbove.name }));
+            }
             else if (this.fall_blocks.some(name => blockAbove.name.includes(name))) {
                 execute(this, agent, async () => {
                     await skills.moveAway(bot, 2);
@@ -130,9 +160,16 @@ const modes_list = [
                 execute(this, agent, () => skills.escapeHazard(bot), -1, modeDecision(this, bot, 'hazard_egress', { hazard }));
             }
             else if (Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+                if (failedFlights.get(bot) === flightKey(bot)) return;
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
-                    await skills.moveAway(bot, 20);
+                    try {
+                        await skills.moveAway(bot, 20);
+                    } catch (error) {
+                        if (error?.name !== 'ReachCancelledError') failedFlights.set(bot, flightKey(bot));
+                        throw error;
+                    }
+                    failedFlights.delete(bot);
                 }, -1, modeDecision(this, bot, 'recent_damage_critical_health', { damageAgeMs: modeObservation(bot).lastDamageAgeMs,
                     damageTaken: bot.lastDamageTaken }));
             }

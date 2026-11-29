@@ -439,7 +439,10 @@ export async function trackNavigationSegment(bot, body, { workTarget = null } = 
         const result = await originalDig.call(this, block, ...args);
         const digMs = Date.now() - startedAt;
         const observed = bot.blockAt(block.position);
-        if (!observed || observed.type !== 0) throw new Error('Route excavation was not server-confirmed.');
+        // Ice, kelp and waterlogged blocks become water when dug.
+        const removed = observed && (observed.type === 0 ||
+            observed.type !== block.type && bot.pathfinder?.isWaterFilled?.(observed) === true && !observed.shapes?.length);
+        if (!removed) throw new Error('Route excavation was not server-confirmed.');
         const edit = { kind: 'dug', block: block.name, position: point(block.position) };
         context.scaffolds = context.scaffolds.filter(scaffold => positionKey(scaffold.position) !== positionKey(edit.position));
         context.edits.push(edit);

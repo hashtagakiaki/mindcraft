@@ -3997,6 +3997,20 @@ function reachPositionFullCollisionBlock(block) {
         && shape[3] >= 0.99 && shape[4] >= 0.99 && shape[5] >= 0.99);
 }
 
+// A body never moves into a collision box, so eyes inside one mean a block appeared around the head
+// (water freezing, a falling block landing). The pathfinder plans from a node whose head cell is clear,
+// and from inside a block no ray reaches another surface; a bot whose head froze into ice took
+// suffocation damage while every route failed with "No reachable surface aim point found."
+// (mindcraft-qa seeded-glass, 2026-11-28).
+function eyeInsideCollision(bot) {
+    const eyeHeight = Number.isFinite(bot.entity?.eyeHeight) ? bot.entity.eyeHeight : 1.62;
+    const eye = bot.entity.position.offset(0, eyeHeight, 0);
+    const block = bot.blockAt(eye);
+    if (!block?.shapes?.length) return null;
+    const local = [eye.x - Math.floor(eye.x), eye.y - Math.floor(eye.y), eye.z - Math.floor(eye.z)];
+    return block.shapes.some(shape => local.every((value, axis) => value > shape[axis] && value < shape[axis + 3])) ? block : null;
+}
+
 export function observedHazard(bot) {
     const position = bot.entity.position.floored();
     const eye = eyeLevelBlock(bot);
@@ -4004,6 +4018,7 @@ export function observedHazard(bot) {
     const support = bot.blockAt(new Vec3(position.x, position.y - 1, position.z));
     const contact = [feet, eye, support].find(block => REACH_POSITION_CONTACT_EXIT_HAZARDS.has(block?.name));
     if ([feet, eye].some(block => LAVA_NAMES.has(block?.name)) || bot.entity.isInLava) return 'lava';
+    if (eyeInsideCollision(bot)) return 'suffocation';
     if (isWaterFilled(eye)) return 'water';
     if (contact) return 'contact';
     return [feet, eye].some(block => block?.name === 'powder_snow') ? 'powder_snow' : null;
@@ -4080,12 +4095,46 @@ function escapeMovements(bot, supplied, start, kind, scaffoldNames) {
     return { movements, columnY };
 }
 
+// Only the block holding the eyes can be dug from inside it, and no route move clears the start
+// node's own head cell, so egress digs that block first. A block that falls into its place is dug
+// in turn. Ice over water becomes water, and egress continues with the hazard that remains.
+async function clearEyeBlock(bot, supplied, owner) {
+    const deadline = Date.now() + NAVIGATION_RECOVERY_MAX_DURATION_MS;
+    const before = hazardEvidence(bot, 'suffocation');
+    try {
+        for (let block = eyeInsideCollision(bot); block; block = eyeInsideCollision(bot)) {
+            if (Date.now() >= deadline) throw navigationFailure('search_limit', 'Clearing the block at eye level exceeded the egress time limit.');
+            if (!block.diggable || supplied?.exclusionBreak?.(block) >= 100) {
+                throw navigationFailure('unsafe_state', `The ${block.name} at eye level cannot be dug.`);
+            }
+            await withEmergencyNavigation(bot, { allowDig: true, scaffold: 'forbid', scaffoldBlocks: [] },
+                () => trackNavigationSegment(bot, async () => {
+                    const tool = bot.pathfinder.bestHarvestTool?.(block);
+                    if (tool) await bot.equip(tool, 'hand');
+                    await bot.dig(block, true);
+                }));
+        }
+    } catch (error) {
+        if (isActionCancelled(bot, owner)) throw Object.assign(new Error('Hazard egress cancelled.'), { name: 'ReachCancelledError' });
+        error.navigation = { code: 'unsafe_state', phase: 'recovery', ...error.navigation, hazard: before,
+            currentHazard: hazardEvidence(bot, observedHazard(bot)) };
+        throw error;
+    }
+    log(bot, `[navigation-recovery] ${JSON.stringify({ kind: 'suffocation', policy: 'eye-block-dug',
+        position: bot.entity.position.floored(), remaining: observedHazard(bot) })}`);
+}
+
 export async function escapeHazard(bot, supplied = null, requestedGoal = null) {
-    const kind = observedHazard(bot);
+    let kind = observedHazard(bot);
     if (!kind || kind === 'water' && supplied?.allowSubmerged) return false;
     if (bot.pathfinder.goal?.observedEscape) throw new Error('Another hazard egress already owns this bot.');
     const owner = operationContext() ?? getActionContext(bot);
     if (isActionCancelled(bot, owner)) throw Object.assign(new Error('Hazard egress cancelled.'), { name: 'ReachCancelledError' });
+    if (kind === 'suffocation') {
+        await clearEyeBlock(bot, supplied, owner);
+        kind = observedHazard(bot);
+        if (!kind || kind === 'water' && supplied?.allowSubmerged) return true;
+    }
     const start = bot.entity.position.floored();
     const scaffoldNames = ['dirt', 'cobblestone'].filter(name => bot.registry.itemsByName[name]
         && bot.inventory.items().some(item => item.name === name && item.count > 0));

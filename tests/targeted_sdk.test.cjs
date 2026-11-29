@@ -93,7 +93,9 @@ function makeBot() {
   bot.blockAt = position => {
     if(state.unknown) return null
     const p=position.floored()
-    const name=!state.visible && p.y>=65 ? 'stone' : p.y===64 && p.z===0 && p.x>=0 && p.x<=3 ? 'chest' : p.y<64 ? 'grass_block' : 'air'
+    // Occlusion stays below the eyes at (0.5,65.62,0.5): eyes inside a
+    // block are a suffocation hazard that egress digs out first.
+    const name=!state.visible && p.y>=65 ? (p.x===0 && p.y===65 && p.z===0 ? 'stone_slab' : 'stone') : p.y===64 && p.z===0 && p.x>=0 && p.x<=3 ? 'chest' : p.y<64 ? 'grass_block' : 'air'
     const block=Block.fromStateId(registry.blocksByName[name].defaultState,0); block.position=p
     return block
   }

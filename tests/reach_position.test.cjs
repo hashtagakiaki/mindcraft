@@ -1414,6 +1414,51 @@ async function main() {
       assert.equal(cancelledWater.testState.edits.length, 0)
       assert.equal(cancelledWater.pathfinder.movements.original, true, 'cancellation restores movement policy')
 
+      {
+        // Water froze around the head of a bot standing in it, leaving the eyes inside ice rather than
+        // water; every route failed on "No reachable surface aim point found." while the bot took
+        // suffocation damage (mindcraft-qa seeded-glass, 2026-11-28).
+        const pond = [{ x: 0, y: 64, z: 0, name: 'water' }]
+        const iceAtEyes = [{ x: 0, y: 65, z: 0, name: 'ice' }]
+        const frozen = makeBot({ hazards: pond, solidBlocks: iceAtEyes })
+        assert.equal(skills.observedHazard(frozen), 'suffocation')
+        assert.equal(await skills.escapeHazard(frozen), true)
+        assert.deepEqual(frozen.testState.edits, [{ kind: 'server_dig', block: 'ice', position: { x: 0, y: 65, z: 0 } }],
+          'egress digs the block holding the eyes, the only surface reachable from inside it')
+        assert.equal(skills.observedHazard(frozen), null)
+        assert.match(frozen.output, /"policy":"eye-block-dug"/)
+
+        // Ice over water turns into water; egress continues by leaving that water.
+        const melting = makeBot({ hazards: pond, solidBlocks: iceAtEyes })
+        const digIce = melting.dig
+        melting.dig = async block => {
+          const result = await digIce(block)
+          if (block.name === 'ice') {
+            const air = melting.blockAt(block.position)
+            melting.testState.setBlock(block.position, 'water')
+            melting.emit('blockUpdate', air, melting.blockAt(block.position))
+          }
+          return result
+        }
+        assert.equal(await skills.escapeHazard(melting), true)
+        assert.match(melting.output, /"remaining":"water"/)
+        assert.match(melting.output, /"mode":"water-column"/)
+        assert.equal(skills.observedHazard(melting), null)
+
+        // A flight route started at the frozen cell clears the eyes before it moves.
+        const fleeing = makeBot({ hazards: pond, solidBlocks: iceAtEyes })
+        assert.equal(await skills.goToGoal(fleeing, new pathfinder.goals.GoalInvert(new pathfinder.goals.GoalNear(0.5, 64, 0.5, 3))), true)
+        assert.equal(fleeing.testState.edits[0].block, 'ice')
+        assert.ok(fleeing.entity.position.distanceTo(new Vec3(0.5, 64, 0.5)) >= 3)
+
+        for (const [name, setup] of [['bedrock', bot => bot], ['ice', bot => { bot.navigationProtection = { contains: () => true }; return bot }]]) {
+          const stuck = setup(makeBot({ hazards: pond, solidBlocks: [{ ...iceAtEyes[0], name }] }))
+          await assert.rejects(() => skills.escapeHazard(stuck), error => error.navigation?.code === 'unsafe_state' &&
+            error.navigation.hazard.kind === 'suffocation' && error.navigation.hazard.eyeBlock === name, name)
+          assert.equal(stuck.testState.edits.length, 0, `${name}: nothing is dug`)
+        }
+      }
+
       const contactHazardStart = makeBot({ floorY: 63, startY: 64, corridor: true,
         hazards: [{ x: 0, y: 63, z: 0, name: 'magma_block' }] })
       const contactHazardResult = await reachPosition(contactHazardStart, {
