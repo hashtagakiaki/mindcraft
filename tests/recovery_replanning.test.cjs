@@ -25,7 +25,7 @@ async function makeModeFixture({ narrate = false } = {}) {
   await writeFile(path.join(root, 'package.json'), '{"type":"module"}')
   await writeFile(path.join(agentDir, 'modes.js'), await readFile(path.join(__dirname, '../src/agent/modes.js')))
   await writeFile(path.join(agentDir, 'settings.js'), `export default { narrate_behavior: ${narrate} }\n`)
-  await writeFile(path.join(agentDir, 'library/skills.js'), 'export async function moveAway(bot, distance) { bot.fixtureMoves.push(distance); if (bot.fixtureMoveError) throw bot.fixtureMoveError } export async function defendSelf() {} export async function avoidEnemies(bot) { return bot.fixtureRetreatResult ?? true } export function observedHazard(bot) { return bot.fixtureHazard ?? null } export function ownsNavigationHazardRecovery() { return false } export async function escapeHazard(bot) { bot.fixtureEscapes.push(bot.fixtureHazard); if (bot.fixtureEscapeError) throw bot.fixtureEscapeError; return true }\n')
+  await writeFile(path.join(agentDir, 'library/skills.js'), 'export async function moveAway(bot, distance) { bot.fixtureMoves.push(distance); if (bot.fixtureMoveError) throw bot.fixtureMoveError } export async function defendSelf(bot) { bot.fixtureDefenses = (bot.fixtureDefenses ?? 0) + 1; return bot.fixtureDefenseResult ?? true } export async function avoidEnemies(bot) { return bot.fixtureRetreatResult ?? true } export function observedHazard(bot) { return bot.fixtureHazard ?? null } export function ownsNavigationHazardRecovery() { return false } export async function escapeHazard(bot) { bot.fixtureEscapes.push(bot.fixtureHazard); if (bot.fixtureEscapeError) throw bot.fixtureEscapeError; return true }\n')
   await writeFile(path.join(agentDir, 'library/world.js'), 'export function getNearestBlock() { return null } export function getNearbyEntities(bot) { return bot.fixtureEnemies || [] } export async function getNearbyThreats(bot) { return getNearbyEntities(bot).filter(e => !e.blocked) } export function getNearestEntityWhere(bot, predicate) { return getNearbyEntities(bot).find(predicate) } export async function isClearPath() { return true } export function isRangedThreat(e) { return [\'skeleton\'].includes(e.name) || e.heldItem?.name === \'trident\' }\n')
   await writeFile(path.join(root, 'src/utils/mcdata.js'), 'export function isHostile(entity) { return entity.type === "hostile" }; export function isHuntable() { return false }\n')
   const { initModes } = await import(pathToFileURL(path.join(agentDir, 'modes.js')))
@@ -221,6 +221,72 @@ async function testFailedRetreatWaitsForChangedEncounter() {
     await agent.bot.modes.update()
     await updateUntil(() => calls.run.length === 5 && agent.actions.currentAction === null)
     assert.equal(calls.run[4].label, 'mode:self_defense', 'a cornered bot fights an enemy within attack range')
+  } finally { await rm(fixture.root, { recursive: true, force: true }) }
+}
+
+// mindcraft-qa seeded-night-bones, 2026-11-29: defendSelf stalled against a
+// spider wedged below the bot. A failed defense is not restarted against the
+// same unmoved enemy, but one that moves, attacks or is joined by another is
+// fought again, and an interrupted defense is not treated as a failure.
+async function testFailedDefenseWaitsForChangedEnemy() {
+  const fixture = await makeModeFixture()
+  try {
+    const { agent, calls } = fixture
+    const spider = { id: 463, name: 'spider', type: 'hostile', position: vector(2.7, 62.1, 2.7) }
+    Object.assign(agent.bot, { health: 20, food: 20, lastDamageTime: 0, fixtureEnemies: [spider], fixtureDefenseResult: false })
+    agent.bot.blockAt = () => ({ name: 'air' })
+    agent.bot.modes.loadJson({ cowardice: true, self_defense: true })
+    const settle = count => updateUntil(() => agent.bot.fixtureDefenses === count && agent.actions.currentAction === null)
+    await agent.bot.modes.update()
+    await settle(1)
+    for (let i = 0; i < 3; i++) await agent.bot.modes.update()
+    assert.equal(agent.bot.fixtureDefenses, 1, 'a failed defense against the same unmoved enemy is not restarted')
+    assert.deepEqual(calls.run.map(run => run.label), ['mode:self_defense'], 'cowardice does not take over the suppressed encounter')
+
+    spider.position = vector(2.9, 62.4, 2.6)
+    await agent.bot.modes.update()
+    assert.equal(agent.bot.fixtureDefenses, 1, 'movement within the same block is not a changed enemy')
+    spider.position = vector(1.5, 62, 2.5)
+    await agent.bot.modes.update()
+    await settle(2)
+    agent.bot.lastDamageTime = Date.now()
+    await agent.bot.modes.update()
+    await settle(3)
+    agent.bot.fixtureEnemies = [spider, { id: 464, name: 'zombie', type: 'hostile', position: vector(6, 64, 0) }]
+    await agent.bot.modes.update()
+    await settle(4)
+    agent.bot.emit('blockUpdate', null, { position: vector(1, 63, 1) })
+    await agent.bot.modes.update()
+    await settle(5)
+    agent.bot.entity.position = vector(1, 64, 0)
+    await agent.bot.modes.update()
+    await settle(6)
+    for (let i = 0; i < 3; i++) await agent.bot.modes.update()
+    assert.equal(agent.bot.fixtureDefenses, 6, 'an attack, a new enemy, terrain or a bot move each allow one retry')
+
+    agent.bot.fixtureEnemies = []
+    await agent.bot.modes.update()
+    agent.bot.fixtureEnemies = [spider]
+    await agent.bot.modes.update()
+    await settle(7)
+
+    // A defense that is interrupted rather than failed stays eligible.
+    agent.bot.fixtureEnemies = [{ ...spider, id: 465 }]
+    agent.bot.interrupt_code = true
+    await agent.bot.modes.update()
+    await settle(8)
+    agent.bot.interrupt_code = false
+    await agent.bot.modes.update()
+    await settle(9)
+    await agent.bot.modes.update()
+    assert.equal(agent.bot.fixtureDefenses, 9, 'the uninterrupted failure is suppressed again')
+    agent.bot.fixtureDefenseResult = true
+    agent.bot.lastDamageTime = Date.now() + 1
+    await agent.bot.modes.update()
+    await settle(10)
+    await agent.bot.modes.update()
+    await settle(11)
+    assert.equal(agent.bot.fixtureDefenses, 11, 'a successful defense leaves the next encounter eligible')
   } finally { await rm(fixture.root, { recursive: true, force: true }) }
 }
 
@@ -583,6 +649,7 @@ async function main() {
   await testStationaryActionIsNotInterrupted()
   await testSingleMeleeDefenseBeforeFlight()
   await testFailedRetreatWaitsForChangedEncounter()
+  await testFailedDefenseWaitsForChangedEnemy()
   await testReflexNarrationCannotFloodChat()
   await testCriticalHealthFlightAndSuffocation()
   await testAgentIntentAndRecoveryAdmission()

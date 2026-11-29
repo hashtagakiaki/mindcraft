@@ -16,8 +16,11 @@ const MELEE_RETREAT_DISTANCE = 8;
 // A melee enemy this close can hit the bot within a step or two.
 const CORNERED_FIGHT_DISTANCE = 3;
 const RANGED_RETREAT_HEALTH = 10;
+// self_defense engages enemies this close and admits new ones within it.
+const SELF_DEFENSE_RADIUS = 8;
 const failedRetreats = new WeakMap();
 const failedFlights = new WeakMap();
+const failedDefenses = new WeakMap();
 const terrainRevisions = new WeakMap();
 
 // A failed retreat is retried after the bot moves, the terrain changes, it takes
@@ -28,6 +31,18 @@ function encounterKey(bot, enemies) {
     const cell = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
     return `${cell(bot.entity.position)}:${terrainRevisions.get(bot) ?? 0}:${bot.lastDamageTime}:` +
         enemies.map(enemy => enemy.id).sort().join(';');
+}
+
+// A failed self-defense is retried once an enemy in range moves to another
+// block, arrives or leaves, the bot takes damage or moves, or the terrain
+// changes. Unlike a retreat, enemy cells are part of the key: a fight that
+// stalled against a spider wedged below the bot restarted for 617 s with
+// nothing changed (mindcraft-qa seeded-night-bones, 2026-11-29), while an enemy
+// that moves or attacks must still be fought.
+function defenseKey(bot, enemies) {
+    const cell = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
+    return `${cell(bot.entity.position)}:${terrainRevisions.get(bot) ?? 0}:${bot.lastDamageTime}:` +
+        enemies.map(enemy => `${enemy.id}@${cell(enemy.position)}`).sort().join(';');
 }
 
 // The critical-health flight is retried only once the bot has moved or the
@@ -234,13 +249,25 @@ const modes_list = [
             // cannot escape it.
             const cornered = enemies.some(enemy => bot.entity.position.distanceTo(enemy.position) <= CORNERED_FIGHT_DISTANCE);
             if (modes_map.cowardice.on && !cornered && failedRetreats.get(bot) === encounterKey(bot, imminentThreats(bot, enemies))) return;
-            const enemy = enemies.find(enemy => bot.entity.position.distanceTo(enemy.position) <= 8);
-            if (enemy) {
-                say(agent, `Fighting ${enemy.name}!`);
-                execute(this, agent, async () => {
-                    await skills.defendSelf(agent.bot, 8);
-                }, -1, modeDecision(this, bot, 'nearby_threat', { target: enemy, enemyCount: enemies.length }));
+            const inRange = threats => threats.filter(enemy => bot.entity.position.distanceTo(enemy.position) <= SELF_DEFENSE_RADIUS);
+            const engaged = inRange(enemies);
+            const enemy = engaged[0];
+            if (!enemy) {
+                failedDefenses.delete(bot);
+                return;
             }
+            if (failedDefenses.get(bot) === defenseKey(bot, engaged)) return;
+            say(agent, `Fighting ${enemy.name}!`);
+            execute(this, agent, async () => {
+                const context = agent.actions.getCancellationContext();
+                if (await skills.defendSelf(agent.bot, SELF_DEFENSE_RADIUS)) {
+                    failedDefenses.delete(bot);
+                    return;
+                }
+                // An interrupted defense is not a failed one.
+                if (!context?.signal?.aborted && !bot.interrupt_code)
+                    failedDefenses.set(bot, defenseKey(bot, inRange(await world.getNearbyThreats(bot, 16))));
+            }, -1, modeDecision(this, bot, 'nearby_threat', { target: enemy, enemyCount: enemies.length }));
         }
     },
     {

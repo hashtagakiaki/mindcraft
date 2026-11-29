@@ -119,6 +119,14 @@ const CREEPER_STRIKE_MIN_DISTANCE = 3.2;
 const CREEPER_STRIKE_MAX_DISTANCE = 3.5;
 const CREEPER_DEFUSE_DISTANCE = 8;
 const CREEPER_FUSE_MS = 1500;
+// A fight ends as no_progress after this long without a target taking damage
+// or dying and without the nearest target getting COMBAT_CLOSING_PROGRESS
+// blocks closer than before. A spider wedged two blocks below the bot, out of
+// melee reach and with no route closer, held defendSelf in place for 617 s
+// while the next action waited for the reflex (mindcraft-qa seeded-night-bones,
+// 2026-11-29). Kiting, retreats and knockback keep landing hits within this.
+const COMBAT_NO_PROGRESS_MS = 15_000;
+const COMBAT_CLOSING_PROGRESS = 1;
 
 // Stand where the block-centre feet position is within [min, max] of the
 // entity. GoalFollow compares floored coordinates, which is too coarse to keep
@@ -1323,6 +1331,7 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             if (!observed.has(dead?.id)) return;
             defeated.add(dead.id);
             lastDeathAt = Date.now();
+            noteProgress();
             if (currentTarget?.id === dead.id) stopAttack();
         };
         const onEntityGone = gone => {
@@ -1334,6 +1343,19 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
         const onAttacked = () => {
             retargetAfter = Date.now() + Math.max(1, bot.pvp.meleeAttackRate.getTicks(bot)) * 50;
         };
+        // Progress is a target taking damage or dying, or the nearest target
+        // getting meaningfully closer; a swing alone can miss or be out of reach.
+        let progressAt = Date.now();
+        let closestDistance = null;
+        let lastPath = null;
+        const noteProgress = () => { progressAt = Date.now(); closestDistance = null; };
+        const onHurt = hurt => { if (observed.has(hurt?.id)) noteProgress(); };
+        const onPath = result => {
+            const end = Array.isArray(result?.path) ? result.path.at(-1) : null;
+            lastPath = { status: result?.status ?? null, endpoint: end ? { x: end.x, y: end.y, z: end.z } : null };
+        };
+        bot.on('entityHurt', onHurt);
+        bot.on('path_update', onPath);
         bot.on('entityDead', onEntityDead);
         // Stop before PVP's entityGone handler starts its delayed graceful stop.
         bot.prependListener('entityGone', onEntityGone);
@@ -1354,7 +1376,8 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
         try {
             continuous.run = async hazardWatch => {
                 while (!isActionCancelled(bot, combatOwner) && !died && !targetLost) {
-                    await hazardWatch.resume();
+                    // Hazard recovery takes the bot away from the fight; measure progress afresh.
+                    if (await hazardWatch.resume()) noteProgress();
                     if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
                     // Admission radius selects new threats; an engaged enemy
                     // can leave that radius during knockback or a retreat. An
@@ -1379,6 +1402,13 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     }
                     const target = targets[0];
                     const now = Date.now();
+                    const distance = bot.entity.position.distanceTo(target.position);
+                    if (closestDistance == null || distance <= closestDistance - COMBAT_CLOSING_PROGRESS) {
+                        closestDistance = distance;
+                        progressAt = now;
+                    } else if (now - progressAt >= COMBAT_NO_PROGRESS_MS) {
+                        return combatNoProgress(bot, target, distance, closestDistance, lastPath);
+                    }
                     const fusing = targets.filter(candidate => candidate.name === 'creeper' && creeperFusing(candidate, now));
                     if (fusing.length) {
                         // Striking cannot stop a fuse, and PVP's shield block
@@ -1392,7 +1422,6 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                         await new Promise(resolve => setTimeout(resolve, COMBAT_CHECK_INTERVAL_MS));
                         continue;
                     }
-                    const distance = bot.entity.position.distanceTo(target.position);
                     if (distance < 3.4) retreating = true;
                     else if (distance > 4.4) retreating = false;
                     if (currentTarget?.id !== target.id) {
@@ -1450,9 +1479,25 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             bot.removeListener('death', onDeath);
             bot.removeListener('end', onEnd);
             bot.removeListener('attackedTarget', onAttacked);
+            bot.removeListener('entityHurt', onHurt);
+            bot.removeListener('path_update', onPath);
             await restoreCombatWeapon();
         }
     }
+}
+
+// Names what the stalled fight lacked: reach (with the last route search, which
+// shows an unreachable target) or damage from strikes that were within reach.
+function combatNoProgress(bot, target, distance, closestDistance, lastPath) {
+    const round = value => Math.round(value * 100) / 100;
+    const attackRange = bot.pvp.attackRange;
+    const outOfReach = Number.isFinite(attackRange) && distance > attackRange;
+    const missing = outOfReach
+        ? `it stayed out of melee reach (${round(distance)} > ${attackRange} blocks) and the route got no closer${lastPath?.status ? ` (last path search: ${lastPath.status})` : ''}`
+        : 'strikes within reach did not damage it';
+    return failSkill(bot, 'no_progress', `Combat made no progress for ${COMBAT_NO_PROGRESS_MS / 1000} s against ${target.name}: no target took damage and ${missing}.`,
+        { target: entitySummary(bot, target), distance: round(distance), closestDistance: round(closestDistance),
+            attackRange: attackRange ?? null, noProgressMs: COMBAT_NO_PROGRESS_MS, missing: outOfReach ? 'reach' : 'damage', lastPath });
 }
 
 export async function defendSelf(bot, range=9) {

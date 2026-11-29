@@ -8,6 +8,16 @@ const { withAcceleratedClock } = require('./accelerated_clock.cjs')
 const { loadRealMcdata } = require('./real_mcdata.cjs')
 
 const key = position => `${position.x},${position.y},${position.z}`
+const realSetTimeout = global.setTimeout
+
+// A combat loop without a progress exit never settles; fail instead of hanging the runner.
+function settleWithin(promise, milliseconds, label) {
+  const guard = new Promise(() => realSetTimeout(() => {
+    console.error(`${label} did not settle within ${milliseconds} ms`)
+    process.exit(1)
+  }, milliseconds).unref())
+  return Promise.race([promise, guard])
+}
 
 function makePosition(x, y, z, distance = 0) {
   return {
@@ -450,6 +460,71 @@ async function main() {
     assert.equal(events.stopsBeforeRetreat, 1, 'striking stops before the retreat from a lit fuse')
     assert.ok(events.secondAttack - events.fuseCancelled >= 200, 'the bot re-engages only after the fuse has drained')
     assert.equal(goals.length, 3, 'the strike position resumes after the fuse drains')
+  }
+
+  // mindcraft-qa seeded-night-bones, 2026-11-29: a spider wedged 4.3 blocks
+  // away and two blocks lower stayed out of melee reach with no closer route;
+  // defendSelf stood still for 617 s. A fight without damage or closing
+  // distance now fails as no_progress.
+  {
+    const spider = { id: 463, name: 'spider', type: 'hostile', position: makePosition(2.7, 64.1, 12.7) }
+    const defender = makeBot({ entities: [spider], onAttack(_enemy, bot) {
+      setImmediate(() => bot.emit('path_update', { status: 'noPath', path: [{ x: -1, y: 66, z: 10 }] }))
+    } })
+    defender.pvp.attackRange = 3.5
+    defender.entity.position.distanceTo = () => 4.34
+    const operation = ownership.createOperationContext({ id: 'combat-stall', controller: new AbortController() }, { bot: defender }, { intentEpoch: 0 })
+    const startedAt = Date.now()
+    const result = await settleWithin(withAcceleratedClock(() => ownership.runOwnedOperation(operation,
+      () => createNativeSdk({ bot: defender, skills }).skills.defendSelf({ radius: 8 }))), 5000, 'stalled defendSelf')
+    const realElapsed = Date.now() - startedAt
+    assert.deepEqual([result.ok, result.code, result.missing, result.target?.id, result.distance, result.attackRange, result.lastPath?.status],
+      [false, 'no_progress', 'reach', 463, 4.34, 3.5, 'noPath'], 'a stalled defense names the target, distance and the missing reach')
+    assert.match(result.reason, /no progress for 15 s against spider.*out of melee reach \(4\.34 > 3\.5 blocks\).*last path search: noPath/)
+    assert.ok(realElapsed >= 100, 'the fight is given the full no-progress window')
+    assert.equal(defender.pvp.target, null, 'the combat goal is cleared')
+    for (const event of ['entityHurt', 'path_update', 'entityDead', 'attackedTarget']) assert.equal(defender.listenerCount(event), 0, `${event} listener removed`)
+
+    const zombie = { id: 470, name: 'zombie', position: makePosition(1, 0, 0) }
+    const striker = makeBot({ entities: [zombie] })
+    striker.pvp.attackRange = 3.5
+    striker.entity.position.distanceTo = () => 2.5
+    assert.equal(await settleWithin(withAcceleratedClock(() => skills.attackEntity(striker, zombie)), 5000, 'stalled attackEntity'), false)
+    assert.match(striker.output, /no progress for 15 s against zombie: no target took damage and strikes within reach did not damage it/,
+      'an explicit attack within reach that never damages its target fails too')
+
+    // Hits, deaths and closing distance each renew the window, so a long fight
+    // that keeps landing hits or approaching is not cut short.
+    const hitTarget = { id: 471, name: 'zombie', type: 'hostile', position: makePosition(1, 0, 0) }
+    const timers = []
+    const hitting = makeBot({ entities: [hitTarget], onAttack(enemy, bot) {
+      for (let hit = 1; hit <= 4; hit++) timers.push(setTimeout(() => bot.emit('entityHurt', enemy), hit * 12_000))
+      timers.push(setTimeout(() => { bot.emit('entityDead', enemy); bot.navigation.entities = [] }, 60_000))
+    } })
+    hitting.pvp.attackRange = 3.5
+    hitting.entity.position.distanceTo = () => 3.6
+    try {
+      assert.equal(await settleWithin(withAcceleratedClock(() => skills.defendSelf(hitting)), 5000, 'hitting defendSelf'), true,
+        'a fight that keeps damaging its target continues past the window')
+    } finally { timers.forEach(clearTimeout) }
+
+    const farTarget = { id: 472, name: 'cow', position: makePosition(40, 0, 0) }
+    let farDistance = 40
+    const approaching = makeBot({ entities: [farTarget], onAttack(enemy, bot) {
+      const step = () => {
+        farDistance -= 1.2
+        if (farDistance > 3) return timers.push(setTimeout(step, 10_000))
+        bot.emit('entityDead', enemy)
+        bot.navigation.entities = []
+      }
+      timers.push(setTimeout(step, 10_000))
+    } })
+    approaching.pvp.attackRange = 3.5
+    approaching.entity.position.distanceTo = () => farDistance
+    try {
+      assert.equal(await settleWithin(withAcceleratedClock(() => skills.attackEntity(approaching, farTarget)), 10000, 'approaching attackEntity'), true,
+        'a slow approach that keeps closing distance is not a stall')
+    } finally { timers.forEach(clearTimeout) }
   }
 
   const killedDefender = makeBot({ entities: [target], onAttack(_enemy, bot) { bot.emit('death') } })
