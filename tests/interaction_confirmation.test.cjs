@@ -5,6 +5,7 @@ const { EventEmitter } = require('node:events')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { withAcceleratedClock } = require('./accelerated_clock.cjs')
+const { loadRealMcdata } = require('./real_mcdata.cjs')
 
 const key = position => `${position.x},${position.y},${position.z}`
 
@@ -563,15 +564,17 @@ async function main() {
     return book
   })()
   const woodItemIds = { bamboo: 3001, oak_log: 1, oak_planks: 36, crafting_table: 300, wooden_pickaxe: 820, stone_pickaxe: 825, stick: 848, cobblestone: 35, spruce_log: 2001, spruce_planks: 2002 }
-  const woodRecipesFor = (bot, itemId, grid, minResultCount = 1) => {
-    const name = Object.entries(woodItemIds).find(([, id]) => id === itemId)?.[0]
-    return (woodBook[name] ?? [])
+  // bot.recipesFor over a recipe book in the getItemCraftingRecipes shape: the recipes the held inventory can run.
+  const recipesForBook = (book, nameOf) => (bot, itemId, grid, minResultCount = 1) => {
+    const name = nameOf(itemId)
+    return (book[name] ?? [])
       .filter(([required, { craftedCount, requiresTable }]) => (grid || !requiresTable) && Object.entries(required).every(([item, count]) => (bot.navigation.inventory[item] ?? 0) >= count * Math.ceil(minResultCount / craftedCount)))
       .map(([required, { craftedCount, requiresTable }]) => ({ result: { id: itemId, count: craftedCount }, requiredItems: required, produces: { [name]: craftedCount }, requiresTable }))
   }
+  const woodCatalog = { recipesFor: recipesForBook(woodBook, itemId => Object.entries(woodItemIds).find(([, id]) => id === itemId)?.[0]), idOf: name => woodItemIds[name] }
   // placeable: the bot stands on stone and the server places a crafting_table item on request and removes it on dig,
   // so craftRecipe places, uses and collects the table it crafted itself.
-  const craftBot = ({ table = null, includeTableItem = false, interaction = null, disappearOnBlockRead = 0, held = null, wood = false, placeable = false } = {}) => {
+  const craftBot = ({ table = null, includeTableItem = false, interaction = null, disappearOnBlockRead = 0, held = null, wood = false, placeable = false, catalog = woodCatalog } = {}) => {
     const items = [
       { name: 'cobblestone', type: 35, count: 3 },
       { name: 'stick', type: 848, count: 2 },
@@ -581,7 +584,7 @@ async function main() {
     const inventory = {
       items: () => items,
       findInventoryItem: name => wood
-        ? (bot.navigation.inventory[name] ?? 0) > 0 ? { name, type: woodItemIds[name], count: bot.navigation.inventory[name] } : null
+        ? (bot.navigation.inventory[name] ?? 0) > 0 ? { name, type: catalog.idOf(name), count: bot.navigation.inventory[name] } : null
         : items.find(item => item.name === name) || null
     }
     const bot = Object.assign(new EventEmitter(), {
@@ -592,7 +595,7 @@ async function main() {
       entity: { position: makePosition(0, 0, 0) },
       modes: { isOn: () => false },
       recipesFor(itemId, _metadata, count, grid) {
-        if (wood) return woodRecipesFor(bot, itemId, grid, count)
+        if (wood) return catalog.recipesFor(bot, itemId, grid, count)
         if (itemId === 825) return grid ? [tableRecipe] : []
         if (itemId === 36) return [inventoryRecipe]
         return []
@@ -765,6 +768,43 @@ async function main() {
     const readyCraft = await runCraftItem('wooden_pickaxe', { oak_planks: 3, stick: 2 }, { table: tableBlock })
     assert.deepEqual([readyCraft.result.ok, readyCraft.result.craftedIntermediates, readyCraft.result.consumedItems], [true, [], { oak_planks: 3, stick: 2 }],
       'a craft that can run at once is only the target craft')
+
+    // The real 1.21.1 recipes: a bed or wool can also be re-dyed from another color, which is itself a whole
+    // bed or wool to craft, so a missing one is reported as its base materials, not as the other color.
+    const real = await loadRealMcdata('1.21.1')
+    globalThis.craftItemIds = new Proxy({}, { get: (_, name) => typeof name === 'string' ? real.getItemId(name) ?? undefined : undefined })
+    globalThis.craftRecipesFixture = new Proxy({}, { get: (_, name) => typeof name === 'string' ? real.getItemCraftingRecipes(name) ?? undefined : undefined })
+    const realCatalog = { recipesFor: recipesForBook(globalThis.craftRecipesFixture, itemId => real.getItemName(itemId)), idOf: name => real.getItemId(name) }
+    const realCraft = (itemName, held, options = {}) => runCraftItem(itemName, held, { catalog: realCatalog, ...options })
+    const emptyBed = await realCraft('white_bed', {})
+    assert.deepEqual([emptyBed.result.ok, emptyBed.result.code, emptyBed.result.missingItems], [false, 'missing_ingredients', { white_wool: 3, oak_planks: 3 }],
+      'an empty inventory is told the wool and planks, not white_dye + black_bed')
+    assert.deepEqual([emptyBed.result.craftedIntermediates, emptyBed.failedCrafts.length], [[], 1])
+    const emptyBlackBed = await realCraft('black_bed', {})
+    assert.deepEqual(emptyBlackBed.result.missingItems, { black_wool: 3, oak_planks: 3 }, 'the next color of the re-dye chain is not chased either')
+    const emptyWool = await realCraft('white_wool', {})
+    assert.deepEqual(emptyWool.result.missingItems, { string: 4 })
+    const emptyCarpet = await realCraft('white_carpet', {})
+    assert.deepEqual(emptyCarpet.result.missingItems, { white_wool: 2 })
+    const woolBed = await realCraft('white_bed', { white_wool: 3, oak_log: 2 })
+    assert.deepEqual([woolBed.result.ok, woolBed.held.white_bed, woolBed.failedCrafts.length], [true, 1, 0], 'planks and a table are made for the wool bed')
+    assert.deepEqual(woolBed.result.consumedItems, { white_wool: 3, oak_log: 2 })
+    // A held other color is used: the re-dye runs when its inputs are there, and only the dye is missing without it.
+    const recolor = await realCraft('white_bed', { black_bed: 1, white_dye: 1 })
+    assert.deepEqual([recolor.result.ok, recolor.held.white_bed, recolor.result.consumedItems], [true, 1, { black_bed: 1, white_dye: 1 }])
+    const dyeMissing = await realCraft('white_bed', { black_bed: 1 })
+    assert.deepEqual([dyeMissing.result.code, dyeMissing.result.missingItems], ['missing_ingredients', { white_dye: 1 }])
+    const dyedFromMeal = await realCraft('white_bed', { black_bed: 1, bone_meal: 1 })
+    assert.deepEqual([dyedFromMeal.result.ok, dyedFromMeal.result.craftedIntermediates], [true, [{ itemName: 'white_dye', confirmedQuantity: 1 }]])
+    // An unknown name and an item without a recipe are native failures that name the item.
+    const unknownItem = await realCraft('bed', {})
+    assert.deepEqual([unknownItem.result.ok, unknownItem.result.status, unknownItem.result.code, unknownItem.result.itemName], [false, 'failed', 'unknown_item', 'bed'])
+    assert.match(unknownItem.result.reason, /bed is not a Minecraft item name/)
+    const noRecipe = await realCraft('oak_log', {})
+    assert.deepEqual([noRecipe.result.ok, noRecipe.result.code], [false, 'no_recipe'])
+    const legacyBot = craftBot({ held: {}, wood: true, catalog: realCatalog })
+    assert.equal(await skills.craftRecipe(legacyBot, 'bed'), false, 'craftRecipe keeps its boolean result for an unknown name')
+    assert.match(legacyBot.output, /bed is not a Minecraft item name/)
   } finally {
     craftingSync.run = originalCraftRun
     delete globalThis.craftItemIds

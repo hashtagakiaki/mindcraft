@@ -582,17 +582,29 @@ function canCraftNow(bot, itemName, tableOK, count = 1) {
     return (bot.recipesFor(id, null, count, null)?.length ?? 0) > 0 || (tableOK && (bot.recipesFor(id, null, count, true)?.length ?? 0) > 0);
 }
 
-// The recipes of itemName, nearest to the inventory first: the smallest total shortfall for the executions
-// `executionsFor(craftedCount)` asks, then the most missing ingredients the inventory can already craft, then recipe order.
+// A recipe's form: its ingredient counts and output count, without the item names.
+function recipeForm([requiredItems, { craftedCount }]) {
+    return JSON.stringify([Object.values(requiredItems).sort((a, b) => a - b), craftedCount]);
+}
+
+// The recipes of itemName, nearest to the inventory first. A recipe missing an ingredient that is itself made by a
+// recipe of the same form is a conversion of another variant (dye + another bed or wool: the game data lists such a
+// family-wide recipe once per output with one representative variant), and getting that variant is crafting another
+// item of the target's own kind, so the recipe ranks after the others; a held variant never makes a conversion rank
+// later. Then the smallest total shortfall for the executions `executionsFor(craftedCount)` asks, then the most
+// missing ingredients the inventory can already craft, then recipe order.
 function rankCraftingRecipes(bot, itemName, executionsFor, tableOK) {
     const held = world.getInventoryCounts(bot);
-    return (mc.getItemCraftingRecipes(itemName) ?? []).map(([requiredItems, { craftedCount, requiresTable }], index) => {
+    return (mc.getItemCraftingRecipes(itemName) ?? []).map((recipe, index) => {
+        const [requiredItems, { craftedCount, requiresTable }] = recipe;
         const executions = executionsFor(craftedCount);
         const missingItems = recipeShortfall(requiredItems, held, executions);
+        const form = recipeForm(recipe);
         return { requiredItems, requiresTable, executions, index, missingItems,
+            conversion: Object.keys(missingItems).some(name => (mc.getItemCraftingRecipes(name) ?? []).some(other => recipeForm(other) === form)),
             shortfall: Object.values(missingItems).reduce((sum, count) => sum + count, 0),
             craftableMissing: Object.keys(missingItems).filter(name => canCraftNow(bot, name, tableOK)).length };
-    }).sort((a, b) => a.shortfall - b.shortfall || b.craftableMissing - a.craftableMissing || a.index - b.index);
+    }).sort((a, b) => a.conversion - b.conversion || a.shortfall - b.shortfall || b.craftableMissing - a.craftableMissing || a.index - b.index);
 }
 
 export async function craftRecipe(bot, itemName, num=1, nativeOptions=null) {
@@ -606,10 +618,10 @@ export async function craftRecipe(bot, itemName, num=1, nativeOptions=null) {
      **/
     let placedTable = false;
 
-    if (mc.getItemCraftingRecipes(itemName).length == 0) {
-        log(bot, `${itemName} is either not an item, or it does not have a crafting recipe!`);
-        return nativeOptions?.details ? { ok: false, status: 'blocked', requestedQuantity: nativeOptions.quantity ?? null, confirmedQuantity: 0, remainingQuantity: nativeOptions.quantity ?? null, itemName, reason: 'no_recipe' } : false;
-    }
+    if (mc.getItemId(itemName) === null)
+        return failSkill(bot, 'unknown_item', `${itemName} is not a Minecraft item name.`, { itemName });
+    if (!(mc.getItemCraftingRecipes(itemName)?.length > 0))
+        return failSkill(bot, 'no_recipe', `${itemName} has no crafting recipe.`, { itemName });
 
     if (!Number.isInteger(num) || num < 1) {
         log(bot, `Crafting count must be a positive integer: ${num}.`);
