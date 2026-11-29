@@ -46,6 +46,55 @@ function immutableSnapshot(context) {
         arrivals: clone(context.arrivals) });
 }
 
+// Route dig kinds at or above this per-block time are listed by kind; faster ones only count toward the totals.
+const SLOW_ROUTE_DIG_MS = 1_000;
+
+export function routeDigMark(bot) {
+    const context = policyStorage.getStore();
+    return context?.bot === bot ? context.digs.length : 0;
+}
+
+// Confirmed route digs of the current policy since `since` (a routeDigMark), or null without any.
+export function routeDigSummary(bot, since = 0) {
+    const context = policyStorage.getStore();
+    const digs = context?.bot === bot ? context.digs.slice(since) : [];
+    if (!digs.length) return null;
+    const kinds = new Map();
+    for (const dig of digs) {
+        const kind = kinds.get(dig.block) ?? { block: dig.block, count: 0, ms: 0, missingTool: null };
+        kind.count++;
+        kind.ms += dig.ms;
+        // The latest dig tells whether the tool is still missing (a pickaxe may break mid-route).
+        kind.missingTool = dig.missingTool;
+        kinds.set(dig.block, kind);
+    }
+    const slowBlocks = [...kinds.values()].filter(kind => kind.ms / kind.count >= SLOW_ROUTE_DIG_MS)
+        .sort((a, b) => b.ms - a.ms).slice(0, 3)
+        .map(kind => ({ block: kind.block, count: kind.count, msPerBlock: Math.round(kind.ms / kind.count),
+            ...(kind.missingTool ? { missingTool: kind.missingTool } : {}) }));
+    return { blocks: digs.length, digMs: digs.reduce((total, dig) => total + dig.ms, 0), slowBlocks };
+}
+
+// A reason suffix naming route digging when it took at least half of the elapsed time, else ''.
+export function routeDigNote(summary, elapsedMs) {
+    if (!summary || !(elapsedMs > 0) || summary.digMs * 2 < elapsedMs) return '';
+    const seconds = ms => ms < 10_000 ? (ms / 1000).toFixed(1) : String(Math.round(ms / 1000));
+    const kinds = summary.slowBlocks.map(kind => `${kind.block} took ${seconds(kind.msPerBlock)} s per block`
+        + (kind.missingTool ? ` with no ${kind.missingTool} in inventory` : ''));
+    return ` Digging ${summary.blocks} route block${summary.blocks === 1 ? '' : 's'} took ${seconds(summary.digMs)} of ${seconds(elapsedMs)} s`
+        + `${kinds.length ? `: ${kinds.join('; ')}` : ''}.`;
+}
+
+// The tool kind (e.g. "pickaxe") that digs this block faster, when none is held or carried.
+function missingHarvestTool(bot, block, held) {
+    const materials = bot.registry?.materials;
+    if (!materials || typeof block?.material !== 'string') return null;
+    const tools = new Set(block.material.split(';').flatMap(name => Object.keys(materials[name] ?? {}).map(Number)));
+    if (!tools.size || tools.has(held?.type) || bot.inventory?.items?.().some(item => tools.has(item.type))) return null;
+    const kinds = new Set([...tools].map(id => bot.registry.items?.[id]?.name?.split('_').at(-1)).filter(Boolean));
+    return [...kinds].join('/') || null;
+}
+
 export function beginNavigationEdit(bot) {
     pendingNavigationEdits.set(bot, (pendingNavigationEdits.get(bot) ?? 0) + 1);
     let active = true;
@@ -290,7 +339,7 @@ export async function withEmergencyNavigation(bot, policy, body) {
 }
 
 export async function runWithNavigationPolicy(bot, policy, body) {
-    const context = { bot, policy, edits: [], scaffolds: [], unconfirmedScaffolds: [], confirmedScaffoldCount: 0,
+    const context = { bot, policy, edits: [], digs: [], scaffolds: [], unconfirmedScaffolds: [], confirmedScaffoldCount: 0,
         arrivals: [], segment: null, active: true, goal: null };
     const pathfinder = bot.pathfinder;
     const originalSetGoal = pathfinder?.setGoal;
@@ -385,12 +434,16 @@ export async function trackNavigationSegment(bot, body, { workTarget = null } = 
         if (protectedArea || protection?.contains?.(block.position) === true) {
             throw new Error(`Protected area ${protectedArea?.name ?? 'unknown'} forbids digging route blocks.`);
         }
+        const held = bot.heldItem;
+        const startedAt = Date.now();
         const result = await originalDig.call(this, block, ...args);
+        const digMs = Date.now() - startedAt;
         const observed = bot.blockAt(block.position);
         if (!observed || observed.type !== 0) throw new Error('Route excavation was not server-confirmed.');
         const edit = { kind: 'dug', block: block.name, position: point(block.position) };
         context.scaffolds = context.scaffolds.filter(scaffold => positionKey(scaffold.position) !== positionKey(edit.position));
         context.edits.push(edit);
+        context.digs.push({ block: block.name, ms: digMs, missingTool: missingHarvestTool(bot, block, held) });
         recordConfirmation({ phase: 'navigation', quantity: 1, unit: 'block', target: { block: block.name, position: edit.position },
             evidence: 'server-observed route block removal' });
         return result;

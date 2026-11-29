@@ -1,4 +1,4 @@
-import { runWithNavigationPolicy } from './navigation_policy.js';
+import { routeDigSummary, runWithNavigationPolicy } from './navigation_policy.js';
 import { operationContext, operationCallContext } from './operation_context.js';
 
 // Native model-facing contracts. Internal/legacy SDKs retain their bot-first APIs.
@@ -59,7 +59,8 @@ function define(namespace, name, fields, description, args, options = {}) {
 const routePolicyDescription = 'Its route may dig and leave confirmed dirt/cobblestone scaffolds; the selected work target keeps this skill’s own permissions.'
     + ' Routes never dig or place scaffolds inside places.protectArea boxes.'
     + ' Routes wade and swim at the surface but never plan a step with the head under water; if the eyes stay under water while the air supply falls, the bot interrupts movement, attempts survival egress, and resumes the original goal once safe. An egress failure includes the observed hazard. After a scaffold placement without confirmation, the route replans around that cell until a fresh block update establishes its state.'
-    + ' If the bot starts in an observed hazard, survival egress may dig or place confirmed blocks to reach a safe landing before the ordinary route resumes.';
+    + ' If the bot starts in an observed hazard, survival egress may dig or place confirmed blocks to reach a safe landing before the ordinary route resumes.'
+    + ' When the route dug, the result adds routeDigging {blocks,digMs,slowBlocks:[{block,count,msPerBlock,missingTool?}]}: slowBlocks lists kinds taking at least 1 s per block, and missingTool names a tool kind (e.g. "pickaxe") that is neither held nor carried; a stalled route whose digging took most of its time says so in reason.';
 const s = (name, fields, description, args, options = {}) => {
     const navigationPolicy = navigationPolicies[`skills.${name}`];
     return define('skills', name, fields,
@@ -472,13 +473,22 @@ export function createNativeSdk(bindings, config = {}) {
             };
             const isPositionMove = definition.namespace === 'skills' && movementResultMethods.has(definition.name);
             const result = definition.navigationPolicy
-                ? runWithNavigationPolicy(bindings.bot, definition.navigationPolicy, invoke) : invoke();
+                ? runWithNavigationPolicy(bindings.bot, definition.navigationPolicy, () => withRouteDigging(bindings.bot, invoke())) : invoke();
             if (!isPositionMove) return result;
             const compact = value => compactNavigationResult(value);
             return result?.then ? result.then(compact) : compact(result);
         };
     }
     return Object.freeze(Object.fromEntries(Object.entries(namespaces).map(([key, value]) => [key, Object.freeze(value)])));
+}
+
+// Read inside the call's navigation policy, so it covers every route the call took, also on success.
+function withRouteDigging(bot, value) {
+    const attach = result => {
+        const routeDigging = objectLike(result) && typeof result.ok === 'boolean' ? routeDigSummary(bot) : null;
+        return routeDigging ? { ...result, routeDigging } : result;
+    };
+    return value?.then ? value.then(attach) : attach(value);
 }
 
 // Boolean skills become {ok,status,code,reason,...}; the outcome reported at the
