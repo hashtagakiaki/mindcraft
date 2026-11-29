@@ -176,6 +176,45 @@ async function main() {
       return { value, result: operationResult(op) }
     }
 
+    // Native placement failures carry the cause decided by the placement checks
+    // instead of an anonymous returned_false (mindcraft-qa seeded-charcoal: three
+    // furnaces placed into occupied cells, each reported only as returned_false).
+    const nativePlace = async (bot, input = {}) => {
+      const sdk = createNativeSdk({ bot, skills })
+      const run = await withAcceleratedClock(() => owned(bot, () => sdk.skills.placeBlock({ blockType: 'furnace', position: { x: 0, y: 65, z: 0 }, facing: 'north', ...input })))
+      assert.equal(run.result.skillResults.find(call => call.skill === 'skills.placeBlock')?.status, 'returned_false', 'the legacy boolean contract is kept')
+      return run.value
+    }
+    let native = await nativePlace(makeBot({ initial: { name: 'stone', properties: {} } }))
+    assert.equal(native.ok, false)
+    assert.equal(native.code, 'target_occupied', JSON.stringify(native))
+    assert.match(native.reason, /occupied by stone at \(0, 65, 0\)/)
+    assert.deepEqual(native.occupiedBy, { name: 'stone', properties: {}, position: { x: 0, y: 65, z: 0 } })
+    assert.deepEqual(native.target, { block: 'furnace', position: { x: 0, y: 65, z: 0 }, requestedProperties: { facing: 'north' } })
+    native = await nativePlace(makeBot({ initial: { name: 'furnace', properties: { facing: 'south' } } }))
+    assert.equal(native.code, 'already_present', JSON.stringify(native))
+    assert.deepEqual(native.occupiedBy.properties, { facing: 'south' })
+    native = await nativePlace(makeBot({ support: false }))
+    assert.equal(native.code, 'missing_support', JSON.stringify(native))
+    assert.equal(native.reason, 'Required support is missing or unobserved.')
+    assert.deepEqual(native.supports.find(entry => entry.side === 'bottom'), { side: 'bottom', name: 'air' })
+    native = await nativePlace(makeBot({ item: null }))
+    assert.equal(native.code, 'missing_item', JSON.stringify(native))
+    assert.equal(native.itemName, 'furnace')
+    const unreachableBot = makeBot()
+    unreachableBot.entity.position = new Vec3(50, 65, 50)
+    unreachableBot.pathfinder.goto = async () => { throw Object.assign(new Error('No path to the goal'), { name: 'NoPath' }) }
+    native = await nativePlace(unreachableBot)
+    assert.equal(native.code, 'route_not_found', JSON.stringify(native))
+    assert.equal(native.failedPhase, 'approach')
+    assert.equal(native.navigation.code, 'route_not_found')
+    assert.match(native.reason, /^Placement approach failed: No path to the goal/)
+    assert.equal(unreachableBot.state.pluginCalls, 0)
+    native = await nativePlace(makeBot({ result: null, update: 'refuse' }))
+    assert.equal(native.code, 'placement_unconfirmed', JSON.stringify(native))
+    assert.match(native.reason, /Server refused/)
+    assert.deepEqual(native.observedBlocks, [{ position: { x: 0, y: 65, z: 0 }, name: 'air', properties: {} }])
+
     // Registry validation maps item names to resulting block state without
     // deriving expected values from the implementation's placement plan.
     for (const [name, options, expectedName, expectedProperties] of [
