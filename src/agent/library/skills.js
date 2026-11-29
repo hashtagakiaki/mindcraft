@@ -1183,12 +1183,13 @@ export async function clearNearestFurnace(bot, options=null) {
 }
 
 
-export async function attackNearest(bot, mobType, kill=true) {
+export async function attackNearest(bot, mobType, kill=true, range=64) {
     /**
      * Attack mob of the given type.
      * @param {MinecraftBot} bot, reference to the minecraft bot.
      * @param {string} mobType, the type of mob to attack.
      * @param {boolean} kill, whether or not to continue attacking until the mob is dead. Defaults to true.
+     * @param {number} range, the range to look for the mob. Defaults to 64.
      * @returns {Promise<boolean>} true if the mob was attacked, false if the mob type was not found.
      * @example
      * await skills.attackNearest(bot, "zombie", true);
@@ -1196,11 +1197,31 @@ export async function attackNearest(bot, mobType, kill=true) {
     bot.modes.pause('cowardice');
     if (AQUATIC_MOBS.has(mobType))
         bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
-    const mob = world.getNearbyEntities(bot, 24).find(entity => entity.name === mobType);
+    const mob = world.getNearbyEntities(bot, range).find(entity => entity.name === mobType);
     if (mob) {
         return await attackEntity(bot, mob, kill);
     }
-    return failSkill(bot, 'target_not_found', 'Could not find any '+mobType+' to attack.');
+    return entityTargetNotFound(bot, mobType, range, `Could not find any ${mobType} to attack within ${range} blocks`);
+}
+
+// A missed entity search says how far it looked and where the nearest loaded match beyond that is,
+// so the caller can move toward it or explore instead of guessing coordinates. Another type is
+// never substituted.
+function entityTargetNotFound(bot, entityType, range, missed) {
+    const beyond = world.getNearbyEntities(bot, Infinity).find(entity => entity !== bot.entity && entity.name === entityType);
+    if (!beyond) return failSkill(bot, 'target_not_found', `${missed}, and no ${entityType} is loaded farther away.`,
+        { entityType, searchRadius: range, nearestBeyond: null });
+    const nearestBeyond = entitySummary(bot, beyond);
+    const { x, y, z } = nearestBeyond.position;
+    return failSkill(bot, 'target_not_found', `${missed}; the nearest loaded ${entityType} is ${nearestBeyond.distance} blocks away at (${x}, ${y}, ${z}).`,
+        { entityType, searchRadius: range, nearestBeyond });
+}
+
+// JSON-safe identity and place of an observed entity for SDK results.
+function entitySummary(bot, entity) {
+    const round = value => Math.round(value * 100) / 100;
+    return { id: entity.id, name: entity.name, position: { x: round(entity.position.x), y: round(entity.position.y), z: round(entity.position.z) },
+        distance: round(bot.entity.position.distanceTo(entity.position)) };
 }
 
 export async function attackEntity(bot, entity, kill=true) {
@@ -1324,8 +1345,9 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     await hazardWatch.resume();
                     if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
                     // Admission radius selects new threats; an engaged enemy
-                    // can leave that radius during knockback or a retreat.
-                    const nearby = world.getNearbyEntities(bot, Math.max(range, 24));
+                    // can leave that radius during knockback or a retreat. An
+                    // explicit target, possibly selected far away, is tracked while loaded.
+                    const nearby = world.getNearbyEntities(bot, defend ? Math.max(range, 24) : Infinity);
                     const targets = nearby.filter(candidate => !defeated.has(candidate.id) &&
                         (defend ? mc.isHostile(candidate) && (observed.has(candidate.id) || bot.entity.position.distanceTo(candidate.position) <= range) : candidate.id === entity.id));
                     for (const target of targets) observed.set(target.id, target);
@@ -4360,7 +4382,7 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
      **/
     let entity = world.getNearestEntityWhere(bot, entity => entity.name === entityType, range);
     if (!entity) {
-        return failSkill(bot, 'target_not_found', `Could not find any ${entityType} in ${range} blocks.`);
+        return entityTargetNotFound(bot, entityType, range, `Could not find any ${entityType} in ${range} blocks`);
     }
     let distance = bot.entity.position.distanceTo(entity.position);
     log(bot, `Found ${entityType} ${distance} blocks away.`);
@@ -4398,7 +4420,7 @@ export async function exploreUntilBlock(bot, options = {}) {
      * @param {number} options.searchRadius - Observation radius checked before each step, default 64.
      * @param {number} options.stepDistance - Horizontal distance of each wander step, default 32.
      * @param {number} options.timeoutMs - Search time budget, default 300000.
-     * @returns {Promise<object>} found returns {ok:true,status:'found',block:{name,position},steps,travelled,elapsedMs}; otherwise ok:false with status not_found (timeout), blocked (no route progress in any of seven directions, or a step whose movement stalled) or cancelled. travelled is measured from the trail origin, which a call starting where the previous call ended keeps. It does not approach the found block.
+     * @returns {Promise<object>} found returns {ok:true,status:'found',block:{name,position},steps,travelled,elapsedMs}; otherwise ok:false with status not_found (timeout), blocked (no route progress in any of seven directions, or a step whose movement stalled) or cancelled. travelled is measured from the trail origin, which a call starting where the previous exploreUntilBlock/exploreUntilEntity call ended keeps. It does not approach the found block.
      * @example
      * const result = await skills.exploreUntilBlock(bot, { blockTypes: ['bell', 'hay_block'] });
      **/
@@ -4406,6 +4428,38 @@ export async function exploreUntilBlock(bot, options = {}) {
     if (!Array.isArray(blockTypes) || blockTypes.length === 0) throw new TypeError('skills.exploreUntilBlock(bot, options): blockTypes must be a nonempty array of block names.');
     const unknown = blockTypes.filter(name => !Number.isInteger(mc.getBlockId(name)));
     if (unknown.length) throw new TypeError(`skills.exploreUntilBlock(bot, options): unknown block types ${unknown.join(', ')}.`);
+    return exploreUntil(bot, { targets: blockTypes, stepDistance, timeoutMs, find: () => {
+        const block = world.getNearestBlocks(bot, blockTypes, searchRadius, 1)[0];
+        return block ? { block: { name: block.name, position: { x: block.position.x, y: block.position.y, z: block.position.z } } } : null;
+    } });
+}
+
+export async function exploreUntilEntity(bot, options = {}) {
+    /**
+     * Wander outward until one of the given entity types is observed within searchRadius, e.g. sheep or cow. Mob探しの探索移動。
+     * @param {MinecraftBot} bot - Pass bot first.
+     * @param {object} options - Named options.
+     * @param {string[]} options.entityTypes - Entity names to look for; any one ends the search.
+     * @param {number} options.searchRadius - Observation radius checked before each step, default 64.
+     * @param {number} options.stepDistance - Horizontal distance of each wander step, default 32.
+     * @param {number} options.timeoutMs - Search time budget, default 300000.
+     * @returns {Promise<object>} found returns {ok:true,status:'found',entity:{id,name,position,distance},steps,travelled,elapsedMs} for the nearest listed entity; otherwise the same failures as exploreUntilBlock. It does not approach the found entity.
+     * @example
+     * const result = await skills.exploreUntilEntity(bot, { entityTypes: ['sheep'] });
+     **/
+    const { entityTypes, searchRadius = 64, stepDistance = 32, timeoutMs = 300000 } = options ?? {};
+    if (!Array.isArray(entityTypes) || entityTypes.length === 0) throw new TypeError('skills.exploreUntilEntity(bot, options): entityTypes must be a nonempty array of entity names.');
+    const unknown = entityTypes.filter(name => !Number.isInteger(mc.getEntityId(name)));
+    if (unknown.length) throw new TypeError(`skills.exploreUntilEntity(bot, options): unknown entity types ${unknown.join(', ')}.`);
+    return exploreUntil(bot, { targets: entityTypes, stepDistance, timeoutMs, find: () => {
+        const entity = world.getNearbyEntities(bot, searchRadius).find(candidate => candidate !== bot.entity && entityTypes.includes(candidate.name));
+        return entity ? { entity: entitySummary(bot, entity) } : null;
+    } });
+}
+
+// The wander loop shared by block and entity searches: find() is checked before each step and
+// returns the found fields or null. Both searches continue the same trail.
+async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
     const context = getActionContext(bot);
     const startedAt = Date.now();
     const position = () => bot.entity.position;
@@ -4424,11 +4478,11 @@ export async function exploreUntilBlock(bot, options = {}) {
         return result;
     };
     while (true) {
-        const block = world.getNearestBlocks(bot, blockTypes, searchRadius, 1)[0];
-        if (block) return finish({ ok: true, status: 'found', block: { name: block.name, position: { x: block.position.x, y: block.position.y, z: block.position.z } }, ...summary() });
+        const found = find();
+        if (found) return finish({ ok: true, status: 'found', ...found, ...summary() });
         if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...summary() });
         if (Date.now() - startedAt >= timeoutMs) return finish({ ok: false, status: 'not_found', code: 'timeout',
-            reason: `No ${blockTypes.join('/')} found within ${timeoutMs}ms of exploration.`, ...summary() });
+            reason: `No ${targets.join('/')} found within ${timeoutMs}ms of exploration.`, ...summary() });
         // Head away from the start so the search keeps reaching new chunks; after a failed step try
         // the next offset from that outward direction instead of reversing the whole walk.
         const before = position().clone();
