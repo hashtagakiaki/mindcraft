@@ -4505,8 +4505,10 @@ export async function goToNearestEntity(bot, entityType, min_distance=2, range=6
 }
 
 const EXPLORE_TURNS = [0, 1, -1, 2, -2, 3, -3].map(turn => turn * Math.PI / 4);
-// A step stops after this long without moving a block; the whole call returns blocked before the
-// host's 30s action stall stops it and discards the result.
+// Navigation codes that mean "this direction does not get anywhere": the wander loop turns to the
+// next heading. A stalled step (no_progress, also a route that keeps entering water or powder snow)
+// ended the whole search after one step and never reached a sheep (mindcraft-qa 2026-11-29, 6 runs).
+const EXPLORE_STEP_FAILURE_CODES = new Set(['route_not_found', 'search_limit', 'no_progress']);
 // Consecutive calls that start where the previous one ended keep its origin and heading.
 const exploreTrails = new WeakMap();
 
@@ -4535,7 +4537,7 @@ export async function exploreUntilBlock(bot, options = {}) {
      * @param {number} options.searchRadius - Observation radius checked before each step, default 64.
      * @param {number} options.stepDistance - Horizontal distance of each wander step, default 32.
      * @param {number} options.timeoutMs - Search time budget, default 300000.
-     * @returns {Promise<object>} found returns {ok:true,status:'found',block:{name,position},steps,travelled,elapsedMs}; otherwise ok:false with status not_found (timeout), blocked (no route progress in any of seven directions, or a step whose movement stalled) or cancelled. travelled is measured from the trail origin, which a call starting where the previous exploreUntilBlock/exploreUntilEntity call ended keeps. It does not approach the found block.
+     * @returns {Promise<object>} found returns {ok:true,status:'found',block:{name,position},steps,failedSteps,travelled,elapsedMs}; otherwise ok:false with status not_found (timeout), blocked (seven consecutive directions without progress: no dry ground, unreachable, or the step stalled) or cancelled, plus lastStepFailure {code,reason,navigation} of the last failed step or null. travelled is measured from the trail origin, which a call starting where the previous exploreUntilBlock/exploreUntilEntity call ended keeps. It does not approach the found block.
      * @example
      * const result = await skills.exploreUntilBlock(bot, { blockTypes: ['bell', 'hay_block'] });
      **/
@@ -4558,7 +4560,7 @@ export async function exploreUntilEntity(bot, options = {}) {
      * @param {number} options.searchRadius - Observation radius checked before each step, default 64.
      * @param {number} options.stepDistance - Horizontal distance of each wander step, default 32.
      * @param {number} options.timeoutMs - Search time budget, default 300000.
-     * @returns {Promise<object>} found returns {ok:true,status:'found',entity:{id,name,position,distance},steps,travelled,elapsedMs} for the nearest listed entity; otherwise the same failures as exploreUntilBlock. It does not approach the found entity.
+     * @returns {Promise<object>} found returns {ok:true,status:'found',entity:{id,name,position,distance},steps,failedSteps,travelled,elapsedMs} for the nearest listed entity; otherwise the same failures as exploreUntilBlock. It does not approach the found entity.
      * @example
      * const result = await skills.exploreUntilEntity(bot, { entityTypes: ['sheep'] });
      **/
@@ -4586,7 +4588,10 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
     let steps = 0;
     let failures = 0;
     let lastFailure = null;
-    const summary = () => ({ steps, travelled: Math.round(flat(position(), start)), elapsedMs: Date.now() - startedAt });
+    let failedSteps = 0;
+    let lastStepFailure = null;
+    const summary = () => ({ steps, failedSteps, travelled: Math.round(flat(position(), start)), elapsedMs: Date.now() - startedAt });
+    const failure = () => ({ lastStepFailure, ...summary() });
     const finish = result => {
         exploreTrails.set(bot, { origin: start, end: position().clone(), heading });
         log(bot, JSON.stringify(result));
@@ -4595,9 +4600,9 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
     while (true) {
         const found = find();
         if (found) return finish({ ok: true, status: 'found', ...found, ...summary() });
-        if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...summary() });
+        if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...failure() });
         if (Date.now() - startedAt >= timeoutMs) return finish({ ok: false, status: 'not_found', code: 'timeout',
-            reason: `No ${targets.join('/')} found within ${timeoutMs}ms of exploration.`, ...summary() });
+            reason: `No ${targets.join('/')} found within ${timeoutMs}ms of exploration.`, ...failure() });
         // Head away from the start so the search keeps reaching new chunks; after a failed step try
         // the next offset from that outward direction instead of reversing the whole walk.
         const before = position().clone();
@@ -4609,20 +4614,19 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
             if (!target) lastFailure = { code: 'no_ground', reason: 'No loaded dry ground in the remaining wander directions.' };
         }
         if (!target) return finish({ ok: false, status: 'blocked', code: lastFailure?.code ?? 'no_progress',
-            reason: `Exploration found no way forward in ${EXPLORE_TURNS.length} directions${lastFailure ? `: ${lastFailure.reason}` : '.'}`, ...summary() });
+            reason: `Exploration found no way forward in ${EXPLORE_TURNS.length} directions${lastFailure ? `: ${lastFailure.reason}` : '.'}`, ...failure() });
         steps++;
         // An XZ-only goal lets the route follow caves downward, so aim at the column's surface instead.
-        // A stalled step returns at once; an unreachable direction tries the next heading.
-        // Cancellation, edit failures and other errors are not turned into a new heading.
+        // A step that is unreachable or stalls counts as a failed direction and the next heading is
+        // tried; movement it made before failing still counts. Other errors are raised.
         try {
             await goToGoal(bot, new pf.goals.GoalNear(target.x, target.y, target.z, 3));
         } catch (err) {
             const code = err?.navigation?.code;
-            if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...summary() });
-            if (code === 'no_progress') return finish({ ok: false, status: 'blocked', code, reason: String(err?.message ?? err),
-                navigation: err.navigation, ...summary() });
-            if (code !== 'route_not_found' && code !== 'search_limit') throw err;
-            lastFailure = { code, reason: String(err?.message ?? err) };
+            if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...failure() });
+            if (!EXPLORE_STEP_FAILURE_CODES.has(code)) throw err;
+            failedSteps++;
+            lastFailure = lastStepFailure = { code, reason: String(err?.message ?? err), navigation: err.navigation };
         }
         const moved = flat(position(), before);
         if (moved >= stepDistance / 4) {

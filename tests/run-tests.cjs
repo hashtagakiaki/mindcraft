@@ -380,15 +380,30 @@ async function testNavigation(root) {
   assert.equal(stuck.ok, false)
   assert.equal(stuck.status, 'blocked', 'consecutive steps without movement end exploration')
   assert.equal(stuck.steps, 7, 'each of the seven headings is tried once')
-  // A stalled step returns at once with its cause instead of trying other headings.
-  bot.pathfinder.goto = () => { const error = new Error('stalled'); error.name = 'NavigationStallTimeoutError'; throw error }
+  assert.deepEqual([stuck.failedSteps, stuck.lastStepFailure], [0, null], 'steps that end without an error are not failed steps')
+  // A stalled step counts as a failed direction: the next heading is tried and its cause is kept.
+  const stall = () => { const error = new Error('stalled'); error.name = 'NavigationStallTimeoutError'; throw error }
+  bot.pathfinder.goto = stall
   const stalledStep = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'] })
-  assert.deepEqual([stalledStep.status, stalledStep.code, stalledStep.steps], ['blocked', 'no_progress', 1])
-  assert.equal(stalledStep.navigation.code, 'no_progress')
+  assert.deepEqual([stalledStep.status, stalledStep.code, stalledStep.steps, stalledStep.failedSteps], ['blocked', 'no_progress', 7, 7],
+    'blocked needs every heading to stall, not the first stalled step')
+  assert.equal(stalledStep.lastStepFailure.code, 'no_progress')
+  assert.equal(stalledStep.lastStepFailure.navigation.code, 'no_progress')
+  // One stalled direction does not end the search: the next heading moves on and finds the target.
+  bot.exploreSteps = 0
+  bot.pathfinder.goto = async goal => {
+    if (++bot.exploreSteps === 1) stall()
+    bot.entity.position = movablePosition(goal.x, goal.z)
+    bot.navigation.blocks = [{ name: 'bell', position: { x: 90, y: 70, z: 5 } }]
+  }
+  const afterStall = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'] })
+  assert.deepEqual([afterStall.status, afterStall.steps, afterStall.failedSteps], ['found', 2, 1], 'a stalled step turns to another heading')
+  bot.navigation.blocks = []
   // Unreachable directions turn to the next heading.
   bot.pathfinder.goto = async () => { bot.emit('path_update', { status: 'noPath', path: [] }); throw new Error('No path') }
   const unreachable = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'] })
   assert.deepEqual([unreachable.status, unreachable.code, unreachable.steps], ['blocked', 'route_not_found', 7])
+  assert.equal(unreachable.lastStepFailure.code, 'route_not_found')
   // Other navigation errors are raised, not turned into a new heading.
   bot.pathfinder.goto = async () => { throw new Error('unexpected runtime failure') }
   await assert.rejects(skills.exploreUntilBlock(bot, { blockTypes: ['bell'] }), /unexpected runtime failure/)
