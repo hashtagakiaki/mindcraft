@@ -38,9 +38,23 @@ function imminentThreats(bot, enemies) {
     });
 }
 
+// Vanilla kicks a client for spam once its chat counter (+20 per message, -1
+// per tick) passes 200: about ten messages sent faster than one per second.
+// Modes update every 300 ms and a failing reflex re-fires on each update, so a
+// repeated "I'm dying!" got the bot kicked (mindcraft-qa seeded-glass,
+// 2026-11-28). Narration is throttled in game chat only; the behavior log keeps
+// every line.
+const NARRATION_INTERVAL_MS = 2000;
+const NARRATION_REPEAT_MS = 30000;
+const lastNarration = new WeakMap();
+
 async function say(agent, message) {
     agent.bot.modes.behavior_log += message + '\n';
     if (agent.shut_up || !settings.narrate_behavior) return;
+    const now = Date.now();
+    const last = lastNarration.get(agent);
+    if (last && (now - last.at < NARRATION_INTERVAL_MS || last.message === message && now - last.at < NARRATION_REPEAT_MS)) return;
+    lastNarration.set(agent, { at: now, message });
     agent.openChat(message);
 }
 

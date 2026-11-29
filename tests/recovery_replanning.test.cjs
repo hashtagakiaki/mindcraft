@@ -17,15 +17,15 @@ function vector(x = 0, y = 64, z = 0) {
   }
 }
 
-async function makeModeFixture() {
+async function makeModeFixture({ narrate = false } = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'recovery-replanning-'))
   const agentDir = path.join(root, 'src/agent')
   await mkdir(path.join(agentDir, 'library'), { recursive: true })
   await mkdir(path.join(root, 'src/utils'), { recursive: true })
   await writeFile(path.join(root, 'package.json'), '{"type":"module"}')
   await writeFile(path.join(agentDir, 'modes.js'), await readFile(path.join(__dirname, '../src/agent/modes.js')))
-  await writeFile(path.join(agentDir, 'settings.js'), 'export default { narrate_behavior: false }\n')
-  await writeFile(path.join(agentDir, 'library/skills.js'), 'export async function moveAway(bot, distance) { bot.fixtureMoves.push(distance); if (bot.fixtureMoveError) throw bot.fixtureMoveError } export async function defendSelf() {} export async function avoidEnemies(bot) { return bot.fixtureRetreatResult ?? true }\n')
+  await writeFile(path.join(agentDir, 'settings.js'), `export default { narrate_behavior: ${narrate} }\n`)
+  await writeFile(path.join(agentDir, 'library/skills.js'), 'export async function moveAway(bot, distance) { bot.fixtureMoves.push(distance); if (bot.fixtureMoveError) throw bot.fixtureMoveError } export async function defendSelf() {} export async function avoidEnemies(bot) { return bot.fixtureRetreatResult ?? true } export function observedHazard(bot) { return bot.fixtureHazard ?? null } export function ownsNavigationHazardRecovery() { return false } export async function escapeHazard(bot) { bot.fixtureEscapes.push(bot.fixtureHazard); if (bot.fixtureEscapeError) throw bot.fixtureEscapeError; return true }\n')
   await writeFile(path.join(agentDir, 'library/world.js'), 'export function getNearestBlock() { return null } export function getNearbyEntities(bot) { return bot.fixtureEnemies || [] } export async function getNearbyThreats(bot) { return getNearbyEntities(bot).filter(e => !e.blocked) } export function getNearestEntityWhere(bot, predicate) { return getNearbyEntities(bot).find(predicate) } export async function isClearPath() { return true } export function isRangedThreat(e) { return [\'skeleton\'].includes(e.name) || e.heldItem?.name === \'trident\' }\n')
   await writeFile(path.join(root, 'src/utils/mcdata.js'), 'export function isHostile(entity) { return entity.type === "hostile" }; export function isHuntable() { return false }\n')
   const { initModes } = await import(pathToFileURL(path.join(agentDir, 'modes.js')))
@@ -33,7 +33,7 @@ async function makeModeFixture() {
   const recoveryResults = []
   const automaticMessages = []
   const cleanKills = []
-  const calls = { stop: [], run: [] }
+  const calls = { stop: [], run: [], chat: [] }
   const manager = {
     currentActionLabel: 'action:fixture-old',
     currentAction: { id: 41, phase: 'running' },
@@ -76,6 +76,7 @@ async function makeModeFixture() {
       entity: { position },
       targetDigBlock: null,
       fixtureMoves: [],
+      fixtureEscapes: [],
       interrupt_code: false,
       modes: null,
       cleanKill(reason) { cleanKills.push(reason) },
@@ -86,10 +87,10 @@ async function makeModeFixture() {
     prompter: { getInitModes: () => null },
     self_prompter: { isActive: () => false, stopLoop() {} },
     isIdle: () => false,
-    shut_up: true,
+    shut_up: !narrate,
     onRecoveryResult(result) { recoveryResults.push(result) },
     handleMessage(...args) { automaticMessages.push(args) },
-    openChat() {}
+    openChat(message) { calls.chat.push(message) }
   }
   Object.setPrototypeOf(agent.bot, EventEmitter.prototype)
   EventEmitter.call(agent.bot)
@@ -221,6 +222,55 @@ async function testFailedRetreatWaitsForChangedEncounter() {
     await updateUntil(() => calls.run.length === 5 && agent.actions.currentAction === null)
     assert.equal(calls.run[4].label, 'mode:self_defense', 'a cornered bot fights an enemy within attack range')
   } finally { await rm(fixture.root, { recursive: true, force: true }) }
+}
+
+// A reflex that fails at once re-fires on every 300 ms mode update. Its
+// narration once reached chat 25 times in 4 s and the server kicked the bot for
+// spam (mindcraft-qa seeded-glass, 2026-11-28).
+async function testReflexNarrationCannotFloodChat() {
+  const fixture = await makeModeFixture({ narrate: true })
+  const oldNow = Date.now
+  let now = oldNow()
+  Date.now = () => now
+  try {
+    const { agent, calls } = fixture
+    Object.assign(agent.bot, { health: 20, food: 20, lastDamageTime: 0, fixtureHazard: 'lava',
+      fixtureEscapeError: new Error('fixture egress fails at once'), inventory: { findInventoryItem: () => null } })
+    agent.bot.entity.position = Object.assign(vector(), { offset: () => vector(0, 65, 0) })
+    agent.bot.blockAt = () => ({ name: 'lava', position: vector() })
+    agent.bot.modes.loadJson({ self_preservation: true })
+    for (let i = 0; i < 25; i++) {
+      await agent.bot.modes.update()
+      await updateUntil(() => calls.run.length === i + 1 && agent.actions.currentAction === null)
+      await new Promise(resolve => setImmediate(resolve))
+      now += 160
+    }
+    assert.equal(agent.bot.fixtureEscapes.length, 25, 'the reflex itself still retries')
+    assert.deepEqual(calls.chat, ["I'm on fire!"], 'a repeated reflex line reaches chat once')
+    assert.equal(agent.bot.modes.flushBehaviorLog().split('\n').filter(line => line === "I'm on fire!").length, 25,
+      'the behavior log keeps every narration line')
+    now += 30000
+    await agent.bot.modes.update()
+    await updateUntil(() => calls.run.length === 26 && agent.actions.currentAction === null)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.equal(calls.chat.length, 2, 'the same line returns after its repeat window')
+    agent.bot.fixtureHazard = null
+    agent.bot.modes.loadJson({ self_preservation: false, cowardice: true })
+    agent.bot.fixtureEnemies = [{ id: 1, name: 'zombie', type: 'hostile', position: vector(2) }]
+    agent.bot.fixtureRetreatResult = true
+    await agent.bot.modes.update()
+    await updateUntil(() => calls.run.length === 27 && agent.actions.currentAction === null)
+    assert.equal(calls.chat.length, 2, 'a different line inside the minimum interval is held back')
+    now += 2000
+    agent.bot.fixtureEnemies = [{ id: 2, name: 'zombie', type: 'hostile', position: vector(2) }]
+    await new Promise(resolve => setImmediate(resolve))
+    await agent.bot.modes.update()
+    await updateUntil(() => calls.run.length === 28 && agent.actions.currentAction === null)
+    assert.deepEqual(calls.chat, ["I'm on fire!", "I'm on fire!", 'Aaa! A zombie!'], 'narration resumes after the interval')
+  } finally {
+    Date.now = oldNow
+    await rm(fixture.root, { recursive: true, force: true })
+  }
 }
 
 async function makeAgentFixture() {
@@ -491,6 +541,7 @@ async function main() {
   await testStationaryActionIsNotInterrupted()
   await testSingleMeleeDefenseBeforeFlight()
   await testFailedRetreatWaitsForChangedEncounter()
+  await testReflexNarrationCannotFloodChat()
   await testAgentIntentAndRecoveryAdmission()
   await testRecoveryDedupAndUserStopRace()
   await testActionTimeoutHasSingleRecoveryOwner()
