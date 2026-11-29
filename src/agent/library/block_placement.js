@@ -1,7 +1,7 @@
 import pf from '../../vendor/mineflayer-pathfinder/index.js';
 import Vec3 from 'vec3';
 import {
-    operationContext, recordConfirmation, recordUncertainty,
+    operationContext, recordConfirmation, recordUncertainty, skillFailure,
     beginOwnedWait, finishOwnedWait, registerOwnedPromise,
 } from './operation_context.js';
 
@@ -27,6 +27,12 @@ const LOOK_REFRESH_YAW_RADIANS = 0.01;
 const DEFAULT_SUPPORT_ORDER = ['bottom', 'top', 'north', 'south', 'east', 'west'];
 const SNEAK_EYE_HEIGHT = 1.27;
 const STANDING_EYE_HEIGHT = 1.62;
+
+// A check that stops placement names its cause where it decides, like navigationFailure.
+function placementFailure(code, reason, detail = {}) {
+    return Object.assign(new Error(reason), { placement: { ...detail, code } });
+}
+const cellOf = position => ({ x: position.x, y: position.y, z: position.z });
 
 function familyOf(name) {
     if (HORIZONTAL_BLOCKS.has(name)) return 'horizontal';
@@ -144,8 +150,16 @@ export function entitiesInCell(bot, cell) {
 function assertEmpty(bot, targets) {
     for (const target of targets) {
         const block = bot.blockAt(target.position);
-        if (!block) throw new Error(`Placement target is not observed at ${target.position}.`);
-        if (!REPLACEABLE.has(block.name)) throw new Error(`Placement target is occupied by ${block.name} at ${target.position}; it was not replaced.`);
+        if (!block) throw placementFailure('target_unknown', `Placement target is not observed at ${target.position}.`, { position: cellOf(target.position) });
+        if (!REPLACEABLE.has(block.name)) {
+            const properties = block.getProperties?.() ?? {};
+            // A same-named block got here only because its state differs from the request.
+            const sameBlock = block.name === target.name;
+            throw placementFailure(sameBlock ? 'already_present' : 'target_occupied',
+                sameBlock ? `${block.name} already occupies ${target.position} in state ${JSON.stringify(properties)}, not the requested ${JSON.stringify(target.properties)}; it was not replaced.`
+                    : `Placement target is occupied by ${block.name} at ${target.position}; it was not replaced.`,
+                { occupiedBy: { name: block.name, properties, position: cellOf(target.position) } });
+        }
     }
 }
 
@@ -180,7 +194,7 @@ function supportDirections(request) {
     if (request.family === 'axis') directions = request.axis === 'x' ? ['east', 'west'] : request.axis === 'z' ? ['north', 'south'] : ['bottom', 'top'];
     if (request.family === 'stairs' || request.family === 'slab') directions = directions.filter(side => side !== (request.half === 'top' ? 'bottom' : 'top'));
     if (request.attachTo) {
-        if (!directions.includes(request.attachTo)) throw new Error('attachTo conflicts with the requested axis or half.');
+        if (!directions.includes(request.attachTo)) throw placementFailure('invalid_placement', 'attachTo conflicts with the requested axis or half.');
         directions = [request.attachTo];
     }
     return directions;
@@ -199,7 +213,7 @@ export function makePlacementGoal(bot, request, targets = expectedBlocks(request
         const block = bot.blockAt(request.position.plus(direction));
         return block && !REPLACEABLE.has(block.name) && block.shapes?.length;
     });
-    if (!faces.length) throw new Error('No observed usable support for the requested placement.');
+    if (!faces.length) throw placementFailure('missing_support', 'No observed usable support for the requested placement.', { supports: observedSupports(bot, request) });
     const heading = headingFor(request);
     // Pathfinder 2.4.5 reverses the horizontal direction in checkFacing.
     const facing = HORIZONTAL.includes(heading) ? OPPOSITE[heading] : heading;
@@ -240,14 +254,25 @@ export function makePlacementGoal(bot, request, targets = expectedBlocks(request
     return goal;
 }
 
+// Each allowed support side and the block observed there (null when unloaded).
+function observedSupports(bot, request) {
+    return supportDirections(request).map(side => ({ side, name: bot.blockAt(request.position.plus(new Vec3(...DIRECTIONS[side])))?.name ?? null }));
+}
+
 function supportRequirements(bot, request, targets) {
     const supports = supportDirections(request).map(side => bot.blockAt(request.position.plus(new Vec3(...DIRECTIONS[side]))));
-    if (!supports.some(block => block && !REPLACEABLE.has(block.name) && block.shapes?.length)) throw new Error('Required support is missing or unobserved.');
+    if (!supports.some(block => block && !REPLACEABLE.has(block.name) && block.shapes?.length)) {
+        throw placementFailure('missing_support', 'Required support is missing or unobserved.', { supports: observedSupports(bot, request) });
+    }
     if (request.family === 'bed' || request.family === 'door' || ['repeater', 'comparator'].includes(request.name)) {
         const floorTargets = request.family === 'bed' ? targets : targets.slice(0, 1);
         for (const target of floorTargets) {
-            const block = bot.blockAt(target.position.offset(0, -1, 0));
-            if (!block || REPLACEABLE.has(block.name) || !block.shapes?.length) throw new Error(`Required floor support is missing or unobserved at ${target.position}.`);
+            const floor = target.position.offset(0, -1, 0);
+            const block = bot.blockAt(floor);
+            if (!block || REPLACEABLE.has(block.name) || !block.shapes?.length) {
+                throw placementFailure('missing_support', `Required floor support is missing or unobserved at ${target.position}.`,
+                    { supports: [{ side: 'bottom', name: block?.name ?? null, position: cellOf(floor) }] });
+            }
         }
     }
 }
@@ -267,8 +292,8 @@ async function lookAndConfirm(bot, point) {
     const startedAt = Date.now();
     let timer, cancellationTimer;
     const deadline = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('Placement yaw/pitch transmission timed out.')), LOOK_CONFIRM_TIMEOUT_MS);
-        cancellationTimer = setInterval(() => { if (cancelled(bot)) reject(new Error('Placement look cancelled.')); }, CANCEL_POLL_INTERVAL_MS);
+        timer = setTimeout(() => reject(placementFailure('look_unconfirmed', 'Placement yaw/pitch transmission timed out.')), LOOK_CONFIRM_TIMEOUT_MS);
+        cancellationTimer = setInterval(() => { if (cancelled(bot)) reject(placementFailure('cancelled', 'Placement look cancelled.')); }, CANCEL_POLL_INTERVAL_MS);
     });
     const look = () => registerOwnedPromise(bot.lookAt(point));
     const tick = () => registerOwnedPromise(bot.waitForTicks(1));
@@ -283,14 +308,14 @@ async function lookAndConfirm(bot, point) {
             await Promise.race([look(), deadline]);
         }
         while (Date.now() - startedAt < LOOK_CONFIRM_TIMEOUT_MS) {
-            if (cancelled(bot)) throw new Error('Placement look cancelled.');
+            if (cancelled(bot)) throw placementFailure('cancelled', 'Placement look cancelled.');
             const expectedYaw = (Math.PI - bot.entity.yaw) * 180 / Math.PI;
             const expectedPitch = -bot.entity.pitch * 180 / Math.PI;
             const yawDifference = sentLook ? Math.abs(((sentLook.yaw - expectedYaw + 540) % 360 + 360) % 360 - 180) : Infinity;
             if (sentLook && yawDifference <= LOOK_TOLERANCE_DEGREES && Math.abs(sentLook.pitch - expectedPitch) <= LOOK_TOLERANCE_DEGREES) return;
             await Promise.race([tick(), deadline]);
         }
-        throw new Error('Placement yaw/pitch transmission timed out.');
+        throw placementFailure('look_unconfirmed', 'Placement yaw/pitch transmission timed out.');
     } finally {
         clearTimeout(timer); clearInterval(cancellationTimer);
         if (client.write === observeWrite) client.write = originalWrite;
@@ -304,19 +329,23 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
     const owner = operationContext();
     const context = owner?.cancellation ?? bot.getActionCancellationContext?.();
     const oldPhase = context?.phase ?? 'executing';
-    const fail = reason => {
+    // Every failure reports its code and reason as the skill outcome, so the
+    // native result carries the cause instead of an anonymous false.
+    const fail = (code, reason, detail = {}) => {
         const observed = targets ? snapshot(bot, targets) : [];
+        const target = { block: request?.name ?? blockType, position: request ? cellOf(request.position) : position,
+            requestedProperties: request?.properties ?? options };
         recordUncertainty({ unit: 'block', requestedQuantity: 1, confirmedQuantity: null,
-            target: { block: request?.name ?? blockType, position, requestedProperties: request?.properties ?? options },
-            observedBlocks: observed, reason });
+            target: { ...target, position }, observedBlocks: observed, reason });
         log(`Oriented placement failed: ${reason}${observed.length ? ` Observed: ${JSON.stringify(observed)}` : ''}`);
-        return false;
+        return skillFailure(code, reason, { ...detail, target, observedBlocks: observed });
     };
     try {
-        request = normalizePlacement(bot, blockType, position, options);
-        if (cancelled(bot)) return fail('Action cancelled before placement.');
+        try { request = normalizePlacement(bot, blockType, position, options); }
+        catch (error) { return fail('invalid_placement', error.message); }
+        if (cancelled(bot)) return fail('cancelled', 'Action cancelled before placement.');
         const existing = bot.blockAt(request.position);
-        if (!existing) return fail('Placement target observation is unknown.');
+        if (!existing) return fail('target_unknown', 'Placement target observation is unknown.');
         const existingFacing = existing.getProperties?.().facing;
         targets = expectedBlocks(request, HORIZONTAL.includes(existingFacing) ? existingFacing : request.facing);
         if (targets.every(target => matches(bot.blockAt(target.position), target))) {
@@ -331,12 +360,12 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
         assertEmpty(bot, targets);
         supportRequirements(bot, request, targets);
         if (bot.modes?.isOn('cheat') && !dontCheat) {
-            if (bot.restrict_to_inventory && !bot.inventory.findInventoryItem(request.item)) return fail(`No ${request.item} in the restricted inventory.`);
+            if (bot.restrict_to_inventory && !bot.inventory.findInventoryItem(request.item)) return fail('missing_item', `No ${request.item} in the restricted inventory.`, { itemName: request.item });
             observer = observePlacement(bot, targets);
             wait = beginOwnedWait({ phase: 'placement-confirmation', reason: 'requested-block-state', timeoutMs: PLACEMENT_CONFIRM_TIMEOUT_MS, startedAt: new Date().toISOString() });
             context?.setPhase?.('placement-confirmation');
             for (const target of targets) {
-                if (cancelled(bot)) return fail('Action cancelled during cheat placement.');
+                if (cancelled(bot)) return fail('cancelled', 'Action cancelled during cheat placement.');
                 const state = Object.entries(target.properties).map(([key, value]) => `${key}=${value}`).join(',');
                 const { x, y, z } = target.position;
                 // `keep` only writes over air; assertEmpty already admitted any other target.
@@ -351,7 +380,7 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
                 await bot.creative.setInventorySlot(36, new Item(bot.registry.itemsByName[request.item].id, 1));
                 item = bot.inventory.findInventoryItem(request.item);
             }
-            if (!item) return fail(`No ${request.item} in the inventory.`);
+            if (!item) return fail('missing_item', `No ${request.item} in the inventory.`, { itemName: request.item });
             oldMovements = bot.pathfinder.movements;
             movements = new pf.Movements(bot);
             movements.canDig = false;
@@ -363,7 +392,7 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
             let head = bot.entity.position.offset(0, SNEAK_EYE_HEIGHT, 0);
             let candidate = goal.isStandingIn(bot.entity.position.floored()) ? null : goal.getFaceAndRef(head);
             if (!candidate) await hooks.navigate(goal, movements);
-            if (cancelled(bot)) return fail('Action cancelled before the placement packet.');
+            if (cancelled(bot)) return fail('cancelled', 'Action cancelled before the placement packet.');
             assertEmpty(bot, targets);
             supportRequirements(bot, request, targets);
             // Crouch only to bypass an interactive support or when the face
@@ -381,15 +410,16 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
             goal = makePlacementGoal(bot, request, targets);
             head = bot.entity.position.offset(0, needsSneak ? SNEAK_EYE_HEIGHT : STANDING_EYE_HEIGHT, 0);
             candidate = goal.isStandingIn(bot.entity.position.floored()) ? null : goal.getFaceAndRef(head);
-            if (!candidate) return fail('No visible placement face at the final position and eye height.');
+            if (!candidate) return fail('face_not_visible', 'No visible placement face at the final position and eye height.',
+                { finalPosition: cellOf(bot.entity.position) });
             const reference = bot.blockAt(candidate.ref);
-            if (!reference) return fail('Placement support became unobserved.');
+            if (!reference) return fail('target_unknown', 'Placement support became unobserved.', { position: cellOf(candidate.ref) });
             item = bot.inventory.findInventoryItem(request.item);
-            if (!item) return fail(`No ${request.item} remaining in the inventory.`);
+            if (!item) return fail('missing_item', `No ${request.item} remaining in the inventory.`, { itemName: request.item });
             await bot.equip(item, 'hand');
-            if (cancelled(bot)) return fail('Action cancelled before the placement packet.');
+            if (cancelled(bot)) return fail('cancelled', 'Action cancelled before the placement packet.');
             await lookAndConfirm(bot, candidate.to);
-            if (cancelled(bot)) return fail('Action cancelled before the placement packet.');
+            if (cancelled(bot)) return fail('cancelled', 'Action cancelled before the placement packet.');
             assertEmpty(bot, targets);
             observer = observePlacement(bot, targets);
             wait = beginOwnedWait({ phase: 'placement-confirmation', reason: 'requested-block-state', timeoutMs: PLACEMENT_CONFIRM_TIMEOUT_MS, startedAt: new Date().toISOString() });
@@ -409,18 +439,28 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
         if (confirmed && actualMatches) {
             recordConfirmation({ quantity: 1, unit: 'block', target: { block: request.name, position: request.position, requestedProperties: request.properties },
                 observedBlocks: snapshot(bot, targets), evidence: 'server block updates matched all required placement states' });
-            if (cancelled(bot)) return fail('Requested state was observed, but the action was cancelled.');
+            if (cancelled(bot)) return fail('cancelled', 'Requested state was observed, but the action was cancelled.');
             log(`Placed ${request.name} at ${request.position}; requested state confirmed: ${JSON.stringify(request.properties)}.`);
             return true;
         }
-        if (cancelled(bot)) return fail('Placement confirmation cancelled.');
+        if (cancelled(bot)) return fail('cancelled', 'Placement confirmation cancelled.');
         const reason = placementError?.message ?? 'Requested block state was not confirmed before the deadline.';
         // The server refuses a collidable block in a cell a mob stands in (mindcraft-qa sheep-pen:
         // a sheep at z=-309.25 in the gate cell at z=-310), and its error does not say so.
         const occupants = targets.flatMap(target => entitiesInCell(bot, target.position));
-        return fail(occupants.length ? `${reason.replace(/\.?$/, '.')} Entities overlap the target cell: ${occupants.join('; ')}.` : reason);
+        return fail('placement_unconfirmed', occupants.length ? `${reason.replace(/\.?$/, '.')} Entities overlap the target cell: ${occupants.join('; ')}.` : reason,
+            occupants.length ? { entitiesInTarget: occupants } : {});
     } catch (error) {
-        return fail(error.message);
+        if (error.placement) {
+            const { code, ...detail } = error.placement;
+            return fail(code, error.message, detail);
+        }
+        // The approach keeps the navigation cause (route_not_found, search_limit, no_progress, ...).
+        if (error.navigation && typeof error.navigation.code === 'string') {
+            return fail(cancelled(bot) ? 'cancelled' : error.navigation.code, `Placement approach failed: ${error.message}`,
+                { failedPhase: 'approach', finalPosition: cellOf(bot.entity.position), navigation: error.navigation });
+        }
+        return fail(cancelled(bot) ? 'cancelled' : 'placement_error', error.message);
     } finally {
         observer?.cleanup();
         finishOwnedWait(wait, { outcome: cancelled(bot) ? 'cancelled' : placementError ? 'plugin-error' : 'settled', endedAt: new Date().toISOString() });
