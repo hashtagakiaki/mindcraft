@@ -17,6 +17,7 @@ const MELEE_RETREAT_DISTANCE = 8;
 const CORNERED_FIGHT_DISTANCE = 3;
 const RANGED_RETREAT_HEALTH = 10;
 const failedRetreats = new WeakMap();
+const failedFlights = new WeakMap();
 const terrainRevisions = new WeakMap();
 
 // A failed retreat is retried after the bot moves, the terrain changes, it takes
@@ -27,6 +28,16 @@ function encounterKey(bot, enemies) {
     const cell = p => `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}`;
     return `${cell(bot.entity.position)}:${terrainRevisions.get(bot) ?? 0}:${bot.lastDamageTime}:` +
         enemies.map(enemy => enemy.id).sort().join(';');
+}
+
+// The critical-health flight is retried only once the bot has moved or the
+// nearby terrain has changed. Damage arrives every second or so while health is
+// critical; when moveAway failed at once from the same cell, the flight re-fired
+// on every 300 ms update (18-28 times in 60 s, mindcraft-qa seeded-glass,
+// 2026-11-28). Being knocked into another cell by an attacker allows a retry.
+function flightKey(bot) {
+    const p = bot.entity.position;
+    return `${Math.floor(p.x)},${Math.floor(p.y)},${Math.floor(p.z)}:${terrainRevisions.get(bot) ?? 0}`;
 }
 
 function imminentThreats(bot, enemies) {
@@ -118,6 +129,11 @@ const modes_list = [
                 if (skills.ownsNavigationHazardRecovery(bot)) return;
                 execute(this, agent, () => skills.escapeHazard(bot), -1, modeDecision(this, bot, 'submerged'));
             }
+            else if (hazard === 'suffocation') {
+                if (skills.ownsNavigationHazardRecovery(bot)) return;
+                execute(this, agent, () => skills.escapeHazard(bot), -1,
+                    modeDecision(this, bot, 'hazard_egress', { hazard, blockAbove: blockAbove.name }));
+            }
             else if (this.fall_blocks.some(name => blockAbove.name.includes(name))) {
                 execute(this, agent, async () => {
                     await skills.moveAway(bot, 2);
@@ -144,9 +160,16 @@ const modes_list = [
                 execute(this, agent, () => skills.escapeHazard(bot), -1, modeDecision(this, bot, 'hazard_egress', { hazard }));
             }
             else if (Date.now() - bot.lastDamageTime < 3000 && (bot.health < 5 || bot.lastDamageTaken >= bot.health)) {
+                if (failedFlights.get(bot) === flightKey(bot)) return;
                 say(agent, 'I\'m dying!');
                 execute(this, agent, async () => {
-                    await skills.moveAway(bot, 20);
+                    try {
+                        await skills.moveAway(bot, 20);
+                    } catch (error) {
+                        if (error?.name !== 'ReachCancelledError') failedFlights.set(bot, flightKey(bot));
+                        throw error;
+                    }
+                    failedFlights.delete(bot);
                 }, -1, modeDecision(this, bot, 'recent_damage_critical_health', { damageAgeMs: modeObservation(bot).lastDamageAgeMs,
                     damageTaken: bot.lastDamageTaken }));
             }

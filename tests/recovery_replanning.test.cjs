@@ -224,6 +224,48 @@ async function testFailedRetreatWaitsForChangedEncounter() {
   } finally { await rm(fixture.root, { recursive: true, force: true }) }
 }
 
+// mindcraft-qa seeded-glass, 2026-11-28: with its head frozen into ice the bot
+// took damage at critical health, and the flight failed in about 50 ms and
+// re-fired on every mode update (18-28 times in 60 s).
+async function testCriticalHealthFlightAndSuffocation() {
+  const fixture = await makeModeFixture()
+  try {
+    const { agent, calls } = fixture
+    const cell = vector(11.3, 61, 49.5)
+    cell.offset = (x, y, z) => vector(cell.x + x, cell.y + y, cell.z + z)
+    agent.bot.entity.position = cell
+    Object.assign(agent.bot, { health: 4.7, lastDamageTaken: 2, lastDamageTime: Date.now(), fixtureHazard: 'suffocation',
+      fixtureMoveError: new Error('No reachable surface aim point found.') })
+    agent.bot.blockAt = point => ({ name: point.y >= 62 ? 'ice' : 'water' })
+    agent.bot.modes.loadJson({ self_preservation: true })
+    await agent.bot.modes.update()
+    await updateUntil(() => calls.run.length === 1 && agent.actions.currentAction === null)
+    assert.deepEqual(agent.bot.fixtureEscapes, ['suffocation'], 'eyes inside a block start hazard egress')
+    assert.deepEqual(agent.bot.fixtureMoves, [], 'not the critical-health flight')
+
+    agent.bot.fixtureHazard = null
+    for (let i = 0; i < 5; i++) {
+      agent.bot.lastDamageTime = Date.now()
+      await agent.bot.modes.update()
+      await updateUntil(() => agent.actions.currentAction === null)
+      await new Promise(resolve => setImmediate(resolve))
+    }
+    assert.deepEqual(agent.bot.fixtureMoves, [20], 'a flight that failed from this cell is not re-fired by new damage')
+    agent.bot.emit('blockUpdate', null, { position: vector(12, 62, 49) })
+    await agent.bot.modes.update()
+    await updateUntil(() => agent.bot.fixtureMoves.length === 2 && agent.actions.currentAction === null)
+    await new Promise(resolve => setImmediate(resolve))
+    agent.bot.entity.position = Object.assign(vector(14.5, 61, 49.5), { offset: (x, y, z) => vector(14.5 + x, 61 + y, 49.5 + z) })
+    agent.bot.fixtureMoveError = null
+    await agent.bot.modes.update()
+    await updateUntil(() => agent.bot.fixtureMoves.length === 3 && agent.actions.currentAction === null)
+    await new Promise(resolve => setImmediate(resolve))
+    await agent.bot.modes.update()
+    await updateUntil(() => agent.bot.fixtureMoves.length === 4 && agent.actions.currentAction === null)
+    assert.deepEqual(agent.bot.fixtureMoves, [20, 20, 20, 20], 'changed terrain or cell retries, and a working flight keeps fleeing')
+  } finally { await rm(fixture.root, { recursive: true, force: true }) }
+}
+
 // A reflex that fails at once re-fires on every 300 ms mode update. Its
 // narration once reached chat 25 times in 4 s and the server kicked the bot for
 // spam (mindcraft-qa seeded-glass, 2026-11-28).
@@ -542,6 +584,7 @@ async function main() {
   await testSingleMeleeDefenseBeforeFlight()
   await testFailedRetreatWaitsForChangedEncounter()
   await testReflexNarrationCannotFloodChat()
+  await testCriticalHealthFlightAndSuffocation()
   await testAgentIntentAndRecoveryAdmission()
   await testRecoveryDedupAndUserStopRace()
   await testActionTimeoutHasSingleRecoveryOwner()

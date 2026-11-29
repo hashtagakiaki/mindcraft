@@ -245,6 +245,20 @@ async function main() {
       assert.equal(bot.blockAt(target).name,'air')
     }
 
+    // Ice that froze around the head: the client's ray hits the block it
+    // starts in, so that block is the reachable one and a block beside the
+    // head is behind it (mindcraft-qa seeded-glass, 2026-11-28).
+    {
+      const bot=scene({name:'ice',obstruction:false,feet:new Vec3(.5,64,.5)}); install(bot)
+      const hit=helper.resolveBlockInteraction(bot,bot.blockAt(target))
+      assert.equal(hit.status,'ready',JSON.stringify(hit))
+      const beside=bot.put(new Vec3(1,65,0),'stone')
+      assert.equal(helper.resolveBlockInteraction(bot,beside).status,'blocked','a block beside the head is behind the ice')
+      await bot.dig(bot.blockAt(target),true)
+      assert.equal(starts(bot).length,1,'native digging of the eye block starts')
+      assert.equal(bot.blockAt(target).name,'air')
+    }
+
     for(const mode of ['enclosed','unknown-target','unknown-ray','range','interrupt','changed-type','changed-state','blocked-after-look','cancel-look']) {
       const bot=scene({obstruction:false}); install(bot)
       const original=bot.blockAt(target)

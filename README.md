@@ -275,6 +275,8 @@ native操作結果の`operationsWithoutProgress`は確認済みの変更や移�
 
 全actionを中断する危険対応mode（`self_preservation`、`cowardice`、`self_defense`）の実行中に、Codexのコードやコマンドなどmode以外のactionが届いても、その反射行動は上書きされない。届いたactionは反射行動の終了を待ってから開始し、待機開始時に `action_waiting_for_reflex` を記録する。2026-10-28のplayでは、退避・反撃・瀕死退避の計152件が、Codexの次のコードに上書きされて途中で止まっていた。mode同士の優先順位、`stop()` による停止、operatorの新しい指示によるepochの更新は従来どおり反射行動より優先する。[action manager fixture](tests/action_manager.test.cjs) で確認する。
 
+`self_preservation` の瀕死退避（直近3秒以内に被弾し、HP5未満または直前の被弾がHP以上）は、`moveAway` が失敗したら、botのいるマスか近傍の地形が変わるまで同じ退避を再実行しない。瀕死の間は被弾がほぼ毎秒続くので、被弾を再試行の条件にすると、その場で即座に失敗する退避がmode更新ごとに再発火した（2026-11-28のmindcraft-qa seeded-glassで60秒に18〜28回）。敵に押し出されてマスが変われば再試行し、成功した退避は条件なしに続ける。
+
 modeの実況（`narrate_behavior`。「I'm dying!」など）はゲーム内チャットへ2秒に1回まで、同じ文は30秒に1回まで送る。behavior logには全行を残す。失敗した反射行動はmode更新（300ms）ごとに再発火するため、2026-11-28のmindcraft-qa（seeded-glass）では同じ文が4秒で約25回送られ、サーバーにspamとしてkickされた（vanillaはおおむね1秒1通を超える連投を10通程度でkickする）。[recovery fixture](tests/recovery_replanning.test.cjs) で確認する。
 
 overworldの夜（`timeOfDay` 12541〜23458）は1晩に1回だけ扱う。Codex taskが動いていればそのtaskへ日没を1回通知し、寝るか作業を続けるかはbotが判断する。通知した夜は、その後待機に戻っても自動では寝ない。待機中なら `sleeping` modeが作業に割り込まずに `skills.skipNight` を実行し、model turnは始めない。ベッドに入る前に失敗したら30秒後に再試行し、ベッドに入った時点でその夜は終わる。profileの `modes.sleeping: false` で通知と自動睡眠の両方を止める。`skipNight` は64ブロック以内の置かれたベッドを使い、なければ持っているベッドを6ブロック以内の空いた床に置いて、起きた後に回収する。設置は草のない床を優先し、草しかなければ刈ってから置く。再試行では毎回別のマスを使う（隔離serverで草のマスへの設置が拒否され、同じマスで向きを変えた再試行が移動停止で90秒止まったため）。ドロップ品の出現は破壊の確認より遅れるので、回収は最大3秒待つ。60秒で夜が明けなければ起きて `night_not_skipped` を返す。[skip night fixture](tests/skip_night.test.cjs) で確認する。
@@ -593,6 +595,8 @@ Native生成コードでは、SDK操作を短い有限ループで呼び出せ�
 #### Hazard recovery evidence and remaining boundary
 
 水没時はまず真上の列を観測し、空気まで水か掘削可能なブロックで通じるならその列を浮上します。真上に出られない水没、溶岩、火やサボテンなどでは、半径32ブロックの局所A*で息を継げる位置か安全な足場を探します。範囲はノードの座標で制限し、掘削コストと分けます。探索は40msを目安に時間分割し、`partial` は同じ探索を継続します。30秒の探索上限は `search_limit`、範囲内の探索を終えて経路がなければ `route_not_found` を返します。探索時間と展開ノード数は経路診断に含めます。
+
+目の位置がブロックの当たり判定の内側にある状態（頭の周りで水が凍った、落下したブロックが頭に入ったなど）は `suffocation` の危険として扱います。体は当たり判定の中へ移動しないので、この状態はブロック側の変化でしか起きません。ブロックの内側からはそのブロック自身の面しか狙えず、pathfinderは開始マスの頭の位置を空いているものとして経路を作るため、脱出はまず目の位置のブロックを掘ります（保護区画、掘れないブロック、呼び出し元の掘削除外は `unsafe_state` で失敗）。続けて落ちてきたブロックも掘り、水の上の氷が水に変わった場合は残った水からの脱出を続けます。経路の掘削は、掘ったブロックが空気になった場合に加え、氷・昆布・水没ブロックのように水へ置き換わった場合も撤去の確認とします。2026-11-28のmindcraft-qa（seeded-glass）では、水中で頭が氷に埋まったbotがダメージを受け続け、経路の最初の掘削が毎回 `No reachable surface aim point found.` で失敗していました。
 
 `reachPosition`（nativeの `goToPosition`）は足が水の中から始まった場合、`safeWater` の指定がなくても底のある水を歩ける（立っている水を回避対象にすると最初の1手がなく、溝の底の水深1から即座に `route_not_found` になっていたため）。水の外から始まる経路は従来どおり水へ入らない。
 
