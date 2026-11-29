@@ -9,7 +9,7 @@ import craftingSync from "./crafting_sync.js";
 import { entitiesInCell, placeBlockOriented } from './block_placement.js';
 import { resolveBlockInteraction, makeBlockInteractionGoal, interactionFaceVector, interactionEye } from './block_interaction.js';
 import { trackSkill, reportSkillOutcome, skillFailure, recordConfirmation, recordUncertainty, recordOwnedWait, beginOwnedWait, markOwnedWaitProgress, finishOwnedWait, operationContext, operationCallContext, withSkillPhase, registerOwnedPromise, withNativeNavigationEditScope, nativeNavigationEditScopeActive } from './operation_context.js';
-import { awaitNavigationPlacementSettled, isNavigationScaffoldUnconfirmed, navigationEditSnapshot, navigationPolicy, navigationScaffoldPlacementPending, navigationScaffoldsPlaced, NAVIGATION_SCAFFOLD_CLEARANCE_HEIGHT, recordNavigationArrival, registerNavigationScaffoldSettledCallback, runWithNavigationPolicy, trackNavigationSegment, withEmergencyNavigation } from './navigation_policy.js';
+import { awaitNavigationPlacementSettled, isNavigationScaffoldUnconfirmed, navigationEditSnapshot, navigationPolicy, navigationScaffoldPlacementPending, navigationScaffoldsPlaced, NAVIGATION_SCAFFOLD_CLEARANCE_HEIGHT, recordNavigationArrival, registerNavigationScaffoldSettledCallback, routeDigMark, routeDigNote, routeDigSummary, runWithNavigationPolicy, trackNavigationSegment, withEmergencyNavigation } from './navigation_policy.js';
 
 const require = createRequire(import.meta.url);
 
@@ -3076,7 +3076,9 @@ async function navigate(bot, goal, { movementOverride = null, positionRoute = nu
 
 async function runStaticNavigation(bot, goal, movementOverride, positionRoute) {
     const owner = operationContext() ?? getActionContext(bot);
-    const deadline = Date.now() + REACH_POSITION_MAX_DURATION_MS;
+    const startedAt = Date.now();
+    const deadline = startedAt + REACH_POSITION_MAX_DURATION_MS;
+    const digMark = routeDigMark(bot);
     const active = () => {
         if (isActionCancelled(bot, owner)) {
             throw Object.assign(new Error('Navigation cancelled.'), { name: 'ReachCancelledError' });
@@ -3198,6 +3200,13 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute) {
             active();
             if (checkpoint === goal) return true;
         }
+    } catch (error) {
+        // Bare-hand stone takes 7.5 s per block; without naming it, a stalled tunnel read as a
+        // search problem and the same move was repeated (mindcraft-qa, 2026-11-28: 6 budget stalls in one run).
+        if (['search_limit', 'no_progress'].includes(error?.navigation?.code)) {
+            error.message += routeDigNote(routeDigSummary(bot, digMark), Date.now() - startedAt);
+        }
+        throw error;
     } finally {
         if (positionRoute && ownedMovements.has(bot.pathfinder.movements) && previousMovements) {
             bot.pathfinder.setMovements(previousMovements);

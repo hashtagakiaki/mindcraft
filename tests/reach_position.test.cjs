@@ -328,6 +328,31 @@ async function main() {
       })
       assert.equal(dugThrough.ok, true, JSON.stringify(dugThrough))
       assert.ok(digOnlyRoute.testState.edits.some(edit => edit.kind === 'server_dig'), 'native goToPosition digs through a wall')
+      assert.equal(dugThrough.routeDigging?.blocks, digOnlyRoute.testState.edits.filter(edit => edit.kind === 'server_dig').length, JSON.stringify(dugThrough))
+      assert.deepEqual(dugThrough.routeDigging.slowBlocks, [], 'fast dirt digs count without being listed as slow')
+
+      // qa cooked-mutton (2026-11-28): bare-hand stone tunnels spent the 180-second budget, and the
+      // result named no digging, so the model blamed the search and repeated the move. Each dig here
+      // advances the clock by 200 s.
+      const stoneWall = wall.map(block => ({ ...block, name: 'stone' }))
+      const slowDigs = async (inventory, run) => {
+        const bot = makeBot({ wall: stoneWall, scaffoldInventory: inventory })
+        const realNow = Date.now
+        let offset = 0
+        const dig = bot.dig
+        bot.dig = async block => { offset += 200_000; return dig(block) }
+        Date.now = () => realNow() + offset
+        try { return await run(bot) } finally { Date.now = realNow }
+      }
+      const bareHand = await slowDigs({}, bot => createNativeSdk({ bot, skills }).skills.goToPosition({ position: { x: 6.5, y: 64, z: 0.5 } }))
+      assert.equal(bareHand.code, 'search_limit', JSON.stringify(bareHand))
+      assert.match(bareHand.reason, /^Navigation exceeded its 180-second budget\. Digging 1 route block took 200 of 200 s: stone took 200 s per block with no pickaxe in inventory\.$/, bareHand.reason)
+      assert.equal(bareHand.routeDigging.blocks, 1)
+      assert.ok(bareHand.routeDigging.digMs >= 200_000, JSON.stringify(bareHand.routeDigging))
+      assert.deepEqual(bareHand.routeDigging.slowBlocks.map(({ msPerBlock, ...kind }) => kind), [{ block: 'stone', count: 1, missingTool: 'pickaxe' }])
+      const carried = await slowDigs({ wooden_pickaxe: 1 }, bot => createNativeSdk({ bot, skills }).skills.goToPosition({ position: { x: 6.5, y: 64, z: 0.5 } }))
+      assert.match(carried.reason, /stone took 200 s per block\.$/, 'a carried pickaxe is not reported missing')
+      assert.equal(carried.routeDigging.slowBlocks[0].missingTool, undefined)
 
       // Bedrock reaches down to the world floor so no route can tunnel under it.
       const bedrockBelowWall = []
