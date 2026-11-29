@@ -168,7 +168,7 @@ async function setupNavigationFixture(root) {
   await write(root, 'src/agent/library/crafting_sync.js', await readFile(path.join(repo, 'src/agent/library/crafting_sync.js')))
   await write(root, 'src/agent/library/native_sdk.js', await readFile(path.join(repo, 'src/agent/library/native_sdk.js')))
   await write(root, 'src/agent/library/item_handoff.js', await readFile(path.join(repo, 'src/agent/library/item_handoff.js')))
-  await write(root, 'src/utils/mcdata.js', 'export function mustCollectManually(name) { return name === "wheat"; } export function isHostile(entity) { return entity?.type === "hostile"; } export function getBlockId() { return 1; } export function getItemId(name) { return globalThis.craftItemIds?.[name] ?? ({ oak_log: 1, oak_planks: 36, crafting_table: 300, wooden_pickaxe: 820, stone_pickaxe: 825, stick: 848 })[name] ?? null; } export function getItemCraftingRecipes(name) { return globalThis.craftRecipesFixture?.[name] ?? (name === "oak_planks" || name === "stone_pickaxe" ? [[{}, { craftedCount: 1, requiresTable: false }]] : []); } export function isLoopingItem() { return false; } export function ingredientsFromPrismarineRecipe(recipe) { return recipe.requiredItems || {}; } export function calculateLimitingResource(available, required) { let num = Infinity, limitingResource = null; for (const [name, count] of Object.entries(required)) { const fit = Math.floor((available[name] ?? 0) / count); if (fit < num) { num = fit; limitingResource = name; } } return { num, limitingResource }; }')
+  await write(root, 'src/utils/mcdata.js', 'export function mustCollectManually(name) { return name === "wheat"; } export function isHostile(entity) { return entity?.type === "hostile"; } export function getBlockId() { return 1; } export function getEntityId(name) { return name === "not_an_entity" ? null : 1; } export function getItemId(name) { return globalThis.craftItemIds?.[name] ?? ({ oak_log: 1, oak_planks: 36, crafting_table: 300, wooden_pickaxe: 820, stone_pickaxe: 825, stick: 848 })[name] ?? null; } export function getItemCraftingRecipes(name) { return globalThis.craftRecipesFixture?.[name] ?? (name === "oak_planks" || name === "stone_pickaxe" ? [[{}, { craftedCount: 1, requiresTable: false }]] : []); } export function isLoopingItem() { return false; } export function ingredientsFromPrismarineRecipe(recipe) { return recipe.requiredItems || {}; } export function calculateLimitingResource(available, required) { let num = Infinity, limitingResource = null; for (const [name, count] of Object.entries(required)) { const fit = Math.floor((available[name] ?? 0) / count); if (fit < num) { num = fit; limitingResource = name; } } return { num, limitingResource }; }')
   await write(root, 'src/agent/library/world.js', `
 export function getNearestBlock(bot) { return bot.navigation.block || null; }
 export function inspectBlockAt(bot, x, y, z) {
@@ -409,6 +409,29 @@ async function testNavigation(root) {
   assert.equal(bot.exploreGoalY, 1, 'a bot underground still aims at the column surface')
   const secondLeg = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 12 })
   assert.ok(secondLeg.travelled > firstLeg.travelled, 'a call starting where the previous one ended continues its trail origin')
+  // Entity search shares the wander loop and ends when a listed entity is observed; the bot itself never matches.
+  bot = makeBot()
+  bot.navigation.entities = [bot.entity]
+  bot.entity.name = 'player'
+  bot.entity.position = movablePosition(0, 0)
+  bot.blockAt = groundAt
+  bot.exploreSteps = 0
+  const sheep = { id: 31, name: 'sheep', position: { x: 70.25, y: 64, z: 3.5 } }
+  bot.pathfinder.goto = async goal => {
+    bot.entity.position = movablePosition(goal.x, goal.z)
+    if (++bot.exploreSteps === 3) bot.navigation.entities = [bot.entity, { id: 30, name: 'cow', position: sheep.position }, sheep]
+  }
+  const herd = await skills.exploreUntilEntity(bot, { entityTypes: ['sheep', 'player'] })
+  assert.deepEqual([herd.ok, herd.status, herd.steps], [true, 'found', 3], 'exploration stops at the first observation of a listed entity')
+  assert.deepEqual(herd.entity, { id: 31, name: 'sheep', position: { x: 70.25, y: 64, z: 3.5 }, distance: 0 })
+  assert.ok(Number.isFinite(herd.travelled) && Number.isFinite(herd.elapsedMs))
+  bot.pathfinder.goto = () => delay(5)
+  bot.navigation.entities = [bot.entity]
+  const noSheep = await skills.exploreUntilEntity(bot, { entityTypes: ['sheep'], timeoutMs: 1 })
+  assert.deepEqual([noSheep.ok, noSheep.status, noSheep.code], [false, 'not_found', 'timeout'])
+  assert.match(noSheep.reason, /^No sheep found within 1ms/)
+  await assert.rejects(skills.exploreUntilEntity(bot, { entityTypes: ['not_an_entity'] }), /unknown entity types not_an_entity/)
+  await assert.rejects(skills.exploreUntilEntity(bot, { entityTypes: [] }), /entityTypes must be a nonempty array/)
   bot = makeBot()
   const actionPhases = []
   const cancellation = { signal: new AbortController().signal, setPhase(phase) { actionPhases.push(phase) } }
@@ -992,6 +1015,7 @@ async function main() {
     'climbable_navigation.test.cjs',
     'pathfinder_fork.test.cjs',
     'enemy_retreat.test.cjs',
+    'entity_search.test.cjs',
     'skip_night.test.cjs',
     'tree_felling.test.cjs',
     'block_interaction.test.cjs',

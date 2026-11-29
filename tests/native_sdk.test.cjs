@@ -35,7 +35,7 @@ async function main() {
   const execution = getNativeSdkExecutionMetadata()
   assert.deepEqual(docs.map(doc => doc.split('\n')[0]), methodNames)
   assert.ok(docs.every(doc => !/Signature:.*\(bot[,)]/.test(doc)))
-  assert.equal(methodNames.length, 84)
+  assert.equal(methodNames.length, 85)
   for (const retired of ['skills.log', 'world.isEntityType', 'world.getNearestBlock', 'world.getNearestBlocksWhere', 'skills.reachPosition']) {
     assert.ok(!methodNames.includes(retired), `${retired} is not model-facing`)
     assert.ok(getRetiredNativeSdkReplacement(retired), `${retired} names its replacement`)
@@ -152,6 +152,16 @@ async function main() {
   invalid(sdk.skills.goToNearestBlock, [{ blockType: 'chest', navigation: { allowDig: true } }], 'navigation')
   assert.deepEqual(await sdk.skills.exploreUntilBlock({ blockTypes: ['bell'] }), [botA, { blockTypes: ['bell'], searchRadius: 64, stepDistance: 32, timeoutMs: 300000 }])
   invalid(sdk.skills.exploreUntilBlock, [{}], 'blockTypes')
+  assert.deepEqual(await sdk.skills.exploreUntilEntity({ entityTypes: ['sheep'] }), [botA, { entityTypes: ['sheep'], searchRadius: 64, stepDistance: 32, timeoutMs: 300000 }])
+  invalid(sdk.skills.exploreUntilEntity, [{}], 'entityTypes')
+  invalid(sdk.skills.exploreUntilEntity, [{ entityTypes: ['sheep'], blockTypes: ['bell'] }], 'blockTypes')
+  assert.deepEqual(await sdk.skills.attackNearest({ mobType: 'skeleton' }), [botA, 'skeleton', true, 64])
+  assert.deepEqual(await sdk.skills.attackNearest({ mobType: 'skeleton', kill: false, radius: 32 }), [botA, 'skeleton', false, 32])
+  invalid(sdk.skills.attackNearest, [{ mobType: 'skeleton', radius: 65 }], 'radius')
+  assert.deepEqual(await sdk.skills.goToNearestEntity({ entityType: 'sheep' }), [botA, 'sheep', 2, 64])
+  for (const name of ['attackNearest', 'goToNearestEntity']) {
+    assert.ok(docs.find(doc => doc.startsWith(`skills.${name}\n`)).includes('nearestBeyond'), `${name} documents the miss details`)
+  }
   invalid(sdk.skills.followPlayer, [{ playerName: 'Steve', preserveEnvironment: false }], 'preserveEnvironment')
   assert.deepEqual(await sdk.skills.goToPosition({ position: input.position }), [botA, {
     position: input.position, arrivalMode: 'block', allowDig: true, allowScaffold: true, scaffoldBlocks: ['dirt', 'cobblestone'], safeWater: false,
@@ -184,7 +194,7 @@ async function main() {
   assert.deepEqual(placeMovement, detailedMove, 'fixed navigation scope keeps the place method result shape')
   assert.equal(detailedMove.edits.length, 1, 'public projection preserves internal tracking')
   assert.equal(detailedMove.cleanupRequired.length, 1)
-  for (const name of ['collectBlock', 'breakBlockAt', 'attackEntity', 'exploreUntilBlock']) {
+  for (const name of ['collectBlock', 'breakBlockAt', 'attackEntity', 'exploreUntilBlock', 'exploreUntilEntity']) {
     assert.ok(docs.find(doc => doc.startsWith(`skills.${name}\n`)).includes('Its route may dig and leave confirmed'), `${name} uses the shared route policy`)
   }
   for (const name of ['breakBlockAt', 'attackEntity', 'collectBlock', 'goToPosition']) {
