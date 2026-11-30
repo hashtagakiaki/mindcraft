@@ -43,6 +43,24 @@ function testTrimKeepsMoveBeforeEditNode () {
   assert.equal(landed[0].x, -28.5, 'after landing, the passed drop target is dropped')
 }
 
+const { isPlannedDigUpdate } = pathfinderFork('./lib/route_edits')
+
+function testOwnRouteDigDoesNotRestartSearch () {
+  // mindcraft-qa 2026-11-29: each own route dig reset the unfinished search, so the
+  // bot kept tunnelling toward the partial path's end instead of a found detour.
+  const at = new Vec3(3, 64, 0)
+  const planned = { position: at.clone(), type: 1 }
+  const removed = { position: at, type: 1 }
+  assert.equal(isPlannedDigUpdate(planned, removed, { type: 0, boundingBox: 'empty' }), true, 'the planned dig removing its block is expected')
+  assert.equal(isPlannedDigUpdate(planned, removed, { type: 9, boundingBox: 'empty' }), true, 'an underwater dig leaves water')
+  assert.equal(isPlannedDigUpdate(null, removed, { type: 0, boundingBox: 'empty' }), false, 'no dig in progress')
+  assert.equal(isPlannedDigUpdate(planned, { position: new Vec3(3, 65, 0), type: 1 }, { type: 0, boundingBox: 'empty' }), false,
+    'another block changing still resets the search')
+  assert.equal(isPlannedDigUpdate(planned, { position: at, type: 0 }, { type: 9, boundingBox: 'empty' }), false,
+    'water flowing into the dug cell is a new change')
+  assert.equal(isPlannedDigUpdate(planned, removed, { type: 13, boundingBox: 'block' }), false, 'the block replaced by a solid one is not the planned removal')
+}
+
 const { EventEmitter } = require('node:events')
 const goto = pathfinderFork('./lib/goto')
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
@@ -384,6 +402,7 @@ function testWaterExitPredictionHoldsJump () {
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
+  testOwnRouteDigDoesNotRestartSearch()
   testFullStopDoesNotRecenterOverAir()
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()

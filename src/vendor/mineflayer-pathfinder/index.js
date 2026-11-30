@@ -12,6 +12,7 @@ const Physics = require('./lib/physics')
 const { trimPassedNodes } = require('./lib/trim')
 const { recenterTarget } = require('./lib/recenter')
 const { holdClimbableDrift } = require('./lib/climbable')
+const { isPlannedDigUpdate } = require('./lib/route_edits')
 const nbt = require('prismarine-nbt')
 const interactableBlocks = require('./lib/interactable.json')
 
@@ -28,6 +29,7 @@ function inject (bot) {
   let pathUpdated = false
   let digging = false
   let digStarted = false
+  let plannedDig = null
   let pathGeneration = 0
   let routeEditGeneration = 0
   let placing = false
@@ -142,6 +144,7 @@ function inject (bot) {
     if (reason === 'goal_moved') routeEditGeneration++
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
     path = []
+    plannedDig = null
     if (digging && !digStarted) digging = false
     if (digStarted) {
       bot.on('diggingAborted', detectDiggingStopped)
@@ -420,6 +423,10 @@ function inject (bot) {
 
   bot.on('blockUpdate', (oldBlock, newBlock) => {
     if (!oldBlock || !newBlock) return
+    if (isPlannedDigUpdate(plannedDig, oldBlock, newBlock)) {
+      plannedDig = null
+      return
+    }
     if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
       resetPath('block_updated', false)
     }
@@ -543,6 +550,7 @@ function inject (bot) {
         const digBlock = () => {
           if (generation !== pathGeneration || !digging) return
           digStarted = true
+          plannedDig = { position: block.position.clone(), type: block.type }
           bot.dig(block, true)
             .catch(err => {
               if (generation !== pathGeneration) return
