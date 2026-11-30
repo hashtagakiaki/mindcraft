@@ -216,6 +216,7 @@ pathfinderは `src/vendor/mineflayer-pathfinder/` のfork（mineflayer-pathfinde
 - `bot.pathfinder.tickPaused()` がtrueの間は移動ループを止める。navigation policyは所有する経路編集のサーバー確認待ちの間これを使う（旧 `bot.on` の差し替え）。
 - 死亡したら経路の掘削状態を解除する。mineflayerは死亡時に `diggingAborted` のlistenerを外してから掘削を取り消すため、upstreamでは掘削中に死ぬと、respawn後も別の掘削が終わるまで移動ループが何もしない。
 - 次ノード到達予測用に `Physics` を公開する。
+- 1回の経路探索（`AStar`）の間、`Movements.getBlock` は各マスをワールドから1度だけ読み、同じマスの2回目以降はその結果を返す（`AStar.compute` の実行中だけ。経路の実行など探索の外の読み出しは毎回ワールドを見る）。探索のtreeはもともと各ノードを展開した時点の地形で組まれているので、読み直しても新しい情報はない。upstreamは同じマスを約60回読み、そのたびに `bot.blockAt` が新しい `Block`（`Biome` を含む）を作っていた。cooked-muttonのCPU profileでは探索時間の86%が `getBlock` で、5秒の探索上限で約7000ノードしか調べられず、起伏のある地形の遠い目標で完全な経路を出せなかった（2026-12-01のmindcraft-qa）。合成した丘陵地形のbenchmarkでは、同じ探索結果のまま約2300→約14000ノード/秒になった。読んだblockは同じ探索の中で共有するため、計画中の移動に応じて書き換えない（足場で上がる着地の高さは局所変数で持つ）。
 - 既定のMovementsは、頭のマスが水で満たされたノード（水・海草・昆布・気泡柱・waterloggedのブロック。判定は `Movements.isWaterFilled`）を計画しない（`allowSubmerged=false`）。足だけの渡渉と水面の泳ぎは計画し、水没したノードからは上へ向かう移動だけを残す。`allowSubmerged=true` にするのは危険脱出と水生mobとの戦闘だけ。危険脱出が真上だけに探索を絞るのは、掘らずに息のできる開いた水柱のときだけ。ふたのある列は、横の出口と掘削時間込みのcostで比べる（石のふたを素手で掘ると溺れるため）。2026-11-06のBot3溺死（`collectBlock` が天井まで水で満たされた横穴を経路に選んだ）の対策。
 - `bot.navigationProtection.contains(position)` が真の位置では、経路の掘削（`safeToBreak`）と足場・塔の設置候補を作らない。保護範囲は後述の共有 protected area で、forkのMovementsを使う探索（危険脱出の探索を含む）に効く。他依存のMovementsを渡すpluginの経路編集は、navigation policyの編集ゲートが同じ範囲で拒否する。
 

@@ -295,6 +295,59 @@ function testRoutesDoNotDive () {
   assert.equal(route(unresolved).status, 'success', 'an authoritative observation can make the same cell usable again')
 }
 
+// A path search read every cell about 60 times through bot.blockAt, building a new
+// Block each time; 86% of search time went to Movements.getBlock (mindcraft-qa
+// cooked-mutton profile, 2026-12-01). A search now reads each cell once.
+function testSearchReadsEachCellOnce () {
+  const { Movements, goals } = pathfinderFork()
+  const AStar = pathfinderFork('./lib/astar')
+  const Move = pathfinderFork('./lib/move')
+  const registry = req('prismarine-registry')('1.21.1')
+  const Block = req('prismarine-block')(registry)
+  const key = p => `${p.x},${p.y},${p.z}`
+  const blocks = new Map()
+  for (let x = -2; x <= 10; x++) for (let z = -2; z <= 2; z++) blocks.set(key({ x, y: 63, z }), 'stone')
+  for (let z = -2; z <= 2; z++) blocks.set(key({ x: 6, y: 64, z }), 'stone')
+  let reads = 0
+  const cells = new Set()
+  const bot = {
+    registry, version: '1.21.1', game: { minY: -64, height: 384, dimension: 'overworld' },
+    entity: { position: new Vec3(0.5, 64, 0.5), onGround: true, effects: {} },
+    inventory: { items: () => [], slots: [] },
+    pathfinder: { bestHarvestTool: () => null },
+    supportFeature: () => false,
+    blockAt (position) {
+      const p = position.floored()
+      reads++
+      cells.add(key(p))
+      const block = Block.fromStateId(registry.blocksByName[blocks.get(key(p)) ?? 'air'].defaultState, 0)
+      block.position = p
+      return block
+    }
+  }
+  const movements = Object.assign(new Movements(bot), { allowParkour: false, canDig: false })
+  const result = new AStar(new Move(0, 64, 0, 0, 0), movements, new goals.GoalBlock(6, 65, 0), 2000, 1000, -1).compute()
+  assert.equal(result.status, 'success', 'the route climbs the step')
+  assert.equal(reads, cells.size, 'each cell is read from the world once per search')
+  assert.equal(movements.searchBlockCache, null, 'reads after the search are live')
+  blocks.set(key({ x: 3, y: 64, z: 0 }), 'stone')
+  assert.equal(movements.getBlock(new Vec3(3, 64, 0), 0, 0, 0).physical, true, 'a live read sees a changed cell')
+
+  // A jump-up that places two blocks into a pit is planned the same on every read of the shared cells.
+  blocks.delete(key({ x: 1, y: 63, z: 0 }))
+  const scaffold = Object.assign(new Movements(bot), { allowParkour: false, canDig: false })
+  const node = new Move(0, 64, 0, 4, 0)
+  const sig = ns => ns.map(n => `${n.hash}:${n.cost}:${n.toPlace.length}`).sort().join(' ')
+  const live = sig(scaffold.getNeighbors(node))
+  scaffold.searchBlockCache = new Map()
+  const first = sig(scaffold.getNeighbors(node))
+  const second = sig(scaffold.getNeighbors(node))
+  scaffold.searchBlockCache = null
+  assert.ok(live.includes('1,65,0:'), 'the pillar jump into the pit is planned')
+  assert.equal(first, live, 'cached reads plan the same moves as live reads')
+  assert.equal(second, live, 'a second read of the same cells plans the same moves')
+}
+
 function testLookAtBlockReachIsMeasuredFromTheEyes () {
   // obstacle-recovery qa run (2026-11-21): standing under the trunk at y=72, the log at y=75
   // was rejected before its ray was cast, so collectBlock path-searched until timeout 5 times.
@@ -384,6 +437,7 @@ function testWaterExitPredictionHoldsJump () {
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
+  testSearchReadsEachCellOnce()
   testFullStopDoesNotRecenterOverAir()
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()

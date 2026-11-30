@@ -23,6 +23,20 @@ const diagonalDirections = [
   { x: 1, z: 1 }
 ]
 
+// A cell outside the loaded world: blocks movement and supports nothing.
+function unloadedBlock (dy) {
+  return {
+    replaceable: false,
+    canFall: false,
+    safe: false,
+    physical: false,
+    liquid: false,
+    climbable: false,
+    height: dy,
+    openable: false
+  }
+}
+
 class Movements {
   constructor (bot) {
     const registry = bot.registry
@@ -245,7 +259,23 @@ class Movements {
     return this.entityIntersections[`${x},${y},${z}`] ?? 0
   }
 
+  // During a path search (searchBlockCache set by AStar.compute) each cell is read
+  // from the world once and the same object is returned for later reads, so
+  // callers must not change it in ways that depend on the move being planned;
+  // outside a search every read is live.
   getBlock (pos, dx, dy, dz) {
+    const cache = this.searchBlockCache
+    if (!cache || !pos) return this.readBlock(pos, dx, dy, dz)
+    const key = `${pos.x + dx},${pos.y + dy},${pos.z + dz}`
+    let block = cache.get(key)
+    if (block === undefined) {
+      block = this.readBlock(pos, dx, dy, dz)
+      cache.set(key, block.position ? block : null)
+    }
+    return block ?? unloadedBlock(dy)
+  }
+
+  readBlock (pos, dx, dy, dz) {
     const blockPosition = pos ? new Vec3(pos.x + dx, pos.y + dy, pos.z + dz) : null
     if (blockPosition && this.bot.pathfinder?.navigationUnconfirmedAt?.(blockPosition)) {
       // An unconfirmed placement has no trustworthy collision or support
@@ -269,18 +299,7 @@ class Movements {
       }
     }
     const b = blockPosition ? this.bot.blockAt(blockPosition, false) : null
-    if (!b) {
-      return {
-        replaceable: false,
-        canFall: false,
-        safe: false,
-        physical: false,
-        liquid: false,
-        climbable: false,
-        height: dy,
-        openable: false
-      }
-    }
+    if (!b) return unloadedBlock(dy)
     b.climbable = this.climbables.has(b.type)
     
     // Enhanced trapdoor logic - open trapdoors are safe to pass through
@@ -389,6 +408,8 @@ class Movements {
     let cost = 2 // move cost (move+jump)
     const toBreak = []
     const toPlace = []
+    // Blocks read in a search are shared between reads; a placed block raises the landing locally.
+    let landingHeight = blockC.height
 
     if (blockA.physical && (this.getNumEntitiesAt(blockA.position, 0, 1, 0) > 0)) return // Blocks A, B and H are above C, D and the player's space, we need to make sure there are no entities that will fall down onto our building space if we break them
     if (blockH.physical && (this.getNumEntitiesAt(blockH.position, 0, 1, 0) > 0)) return
@@ -407,7 +428,7 @@ class Movements {
       const anchor = blockC.position.offset(-face.x, -face.y, -face.z)
       toPlace.push({ x: anchor.x, y: anchor.y, z: anchor.z, dx: face.x, dy: face.y, dz: face.z })
       cost += this.placeCost + this.exclusionPlace(blockC)
-      blockC.height += 1
+      landingHeight += 1
     } else if (!blockC.physical) {
       if (node.remainingBlocks === 0) return // not enough blocks to place
 
@@ -442,14 +463,14 @@ class Movements {
       toPlace.push({ x: node.x + dir.x, y: node.y - 1, z: node.z + dir.z, dx: 0, dy: 1, dz: 0 })
       cost += this.placeCost // additional cost for placing a block
 
-      blockC.height += 1
+      landingHeight += 1
     }
 
     const block0 = this.getBlock(node, 0, -1, 0)
     const scaffoldUnderfoot = block0.liquid && node.toPlace?.some(edit => !edit.useOne &&
       edit.x + edit.dx === node.x && edit.y + edit.dy === node.y - 1 && edit.z + edit.dz === node.z)
     const launchHeight = (isWaterFilled(feet) && !feet.physical) || scaffoldUnderfoot ? node.y : block0.height
-    if (blockC.height - launchHeight > 1.2) return // Too high to jump
+    if (landingHeight - launchHeight > 1.2) return // Too high to jump
 
     cost += this.safeOrBreak(blockA, toBreak, node)
     if (!Number.isFinite(cost) || cost > this.maxMoveCost) return
