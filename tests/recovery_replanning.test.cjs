@@ -74,6 +74,7 @@ async function makeModeFixture({ narrate = false } = {}) {
   const agent = {
     bot: {
       entity: { position },
+      isAlive: true, health: 20,
       targetDigBlock: null,
       fixtureMoves: [],
       fixtureEscapes: [],
@@ -106,6 +107,74 @@ async function updateUntil(check) {
     await new Promise(resolve => setImmediate(resolve))
   }
   throw new Error('fixture condition did not become true')
+}
+
+async function testDeathStopsModesUntilRespawn() {
+  const fixture = await makeModeFixture()
+  try {
+    const { agent, calls } = fixture
+    const bot = agent.bot
+    bot.blockAt = () => ({ name: 'air' })
+    bot.entity.position.offset = () => bot.entity.position
+    bot.fixtureEnemies = [{ id: 1, name: 'zombie', type: 'hostile', position: vector(2) }]
+    bot.modes.loadJson({ self_preservation: true, cowardice: true, self_defense: true })
+    bot.lastDamageTime = Date.now()
+    bot.lastDamageTaken = 20
+    bot.health = 0
+    bot.isAlive = false
+    bot.emit('death')
+    for (const enabled of [
+      { self_preservation: true, cowardice: false, self_defense: false },
+      { self_preservation: false, cowardice: true, self_defense: false },
+      { self_preservation: false, cowardice: false, self_defense: true }
+    ]) {
+      bot.modes.loadJson(enabled)
+      await bot.modes.update()
+      assert.equal(calls.run.length, 0, 'no danger mode starts while dead')
+    }
+    bot.modes.loadJson({ self_preservation: true, cowardice: true, self_defense: true })
+    assert.equal(bot.lastDamageTime, 0, 'fatal damage does not carry into the next life')
+    bot.isAlive = true
+    await bot.modes.update()
+    assert.equal(calls.run.length, 0, 'zero health still blocks modes during respawn')
+    bot.health = 20
+    bot.food = 20
+    await bot.modes.update()
+    assert.equal(calls.run[0].label, 'mode:self_defense', 'defense resumes for a real threat after respawn')
+    assert.deepEqual(bot.fixtureMoves, [], 'fatal damage does not start a flight after respawn')
+  } finally { await rm(fixture.root, { recursive: true, force: true }) }
+}
+
+async function testQueuedReflexDoesNotCrossDeath() {
+  const fixture = await makeModeFixture()
+  try {
+    const { agent, calls } = fixture
+    const bot = agent.bot
+    bot.blockAt = () => ({ name: 'air' })
+    bot.entity.position.offset = () => bot.entity.position
+    bot.lastDamageTime = Date.now()
+    bot.lastDamageTaken = 4
+    bot.health = 4
+    bot.modes.loadJson({ self_preservation: true })
+    let start
+    agent.actions.runAction = async (label, fn) => {
+      calls.run.push({ label })
+      await new Promise(resolve => { start = resolve })
+      await fn()
+      return { success: true, message: 'ok', interrupted: false }
+    }
+    await bot.modes.update()
+    assert.equal(calls.run.length, 1)
+    bot.isAlive = false
+    bot.health = 0
+    bot.emit('death')
+    bot.isAlive = true
+    bot.health = 20
+    start()
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(bot.fixtureMoves, [], 'queued flight from the prior life never runs')
+    assert.deepEqual(fixture.automaticMessages, [], 'an obsolete flight does not request replanning')
+  } finally { await rm(fixture.root, { recursive: true, force: true }) }
 }
 
 async function testStationaryActionIsNotInterrupted() {
@@ -646,6 +715,8 @@ async function main() {
   assert.doesNotMatch(source, /agent\.cleanKill\(/, 'modes do not kill the bot from a detached timer')
   assert.match(source, /finally \{\s*mode\.active = false;/, 'all recovery outcomes clear mode.active')
   assert.match(source, /agent\.handleMessage\('system'/, 'mode-generated replanning stays an internal message')
+  await testDeathStopsModesUntilRespawn()
+  await testQueuedReflexDoesNotCrossDeath()
   await testStationaryActionIsNotInterrupted()
   await testSingleMeleeDefenseBeforeFlight()
   await testFailedRetreatWaitsForChangedEncounter()

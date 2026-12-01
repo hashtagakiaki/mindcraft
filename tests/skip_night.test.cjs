@@ -217,6 +217,7 @@ async function main() {
     {
       const { initModes } = await load('src/agent/modes.js')
       const bot = makeBot({ beds: 0 })
+      bot.isAlive = true
       const off = { self_preservation: false, cowardice: false, self_defense: false, hunting: false, item_collecting: false,
         torch_placing: false, elbow_room: false, idle_staring: false, cheat: false }
       const runs = []

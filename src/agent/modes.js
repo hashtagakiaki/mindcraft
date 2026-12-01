@@ -22,6 +22,7 @@ const failedRetreats = new WeakMap();
 const failedFlights = new WeakMap();
 const failedDefenses = new WeakMap();
 const terrainRevisions = new WeakMap();
+const lifeGenerations = new WeakMap();
 
 // A failed retreat is retried after the bot moves, the terrain changes, it takes
 // new damage, or a different set of enemies appears. Enemy positions and
@@ -430,6 +431,9 @@ const modes_list = [
 ];
 
 async function execute(mode, agent, func, timeout=-1, decision = {}) {
+    const bot = agent.bot;
+    const generation = lifeGenerations.get(bot);
+    if (!bot.isAlive || !(bot.health > 0)) return;
     if (agent.self_prompter.isActive())
         agent.self_prompter.stopLoop();
     let interrupted_action = agent.actions.currentActionLabel;
@@ -440,9 +444,12 @@ async function execute(mode, agent, func, timeout=-1, decision = {}) {
         evidence: decision };
     try { agent.bot?._mindcraftDiagnosticRecord?.('mode_action_triggered', interruptionContext); } catch {}
     let code_return = null;
+    let started = false;
     mode.active = true;
     try {
         code_return = await agent.actions.runAction(`mode:${mode.name}`, async () => {
+            if (!bot.isAlive || !(bot.health > 0) || lifeGenerations.get(bot) !== generation) return;
+            started = true;
             const context = agent.actions.getCancellationContext();
             if (context) agent.actions.setPhase(`recovering:${mode.name}`, context.actionId);
             await func();
@@ -453,6 +460,7 @@ async function execute(mode, agent, func, timeout=-1, decision = {}) {
     }
 
     let should_reprompt = 
+        started && // an obsolete queued action never ran
         interrupted_action && // it interrupted a previous action
         !agent.actions.resume_func && // there is no resume function
         !agent.self_prompter.isActive() && // self prompting is not on
@@ -547,6 +555,7 @@ class ModeController {
     }
 
     async update() {
+        if (!_agent.bot.isAlive || !(_agent.bot.health > 0)) return;
         notifyNightfall(_agent);
         if (_agent.isIdle()) {
             this.unPauseAll();
@@ -587,6 +596,12 @@ export function initModes(agent) {
     _agent = agent;
     // the mode controller is added to the bot object so it is accessible from anywhere the bot is used
     agent.bot.modes = new ModeController();
+    lifeGenerations.set(agent.bot, 0);
+    agent.bot.on?.('death', () => {
+        lifeGenerations.set(agent.bot, lifeGenerations.get(agent.bot) + 1);
+        agent.bot.lastDamageTime = 0;
+        agent.bot.lastDamageTaken = 0;
+    });
     agent.bot.on?.('sleep', () => { agent.nightHandledDay = agent.bot.time?.day; });
     agent.bot.on?.('blockUpdate', (_old, block) => {
         if (block?.position && agent.bot.entity.position.distanceTo(block.position) <= 28)

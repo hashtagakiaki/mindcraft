@@ -27,7 +27,7 @@ async function setup(root) {
 }
 function makeBot({ enclosed = false, raised = false, gap = false } = {}) {
   const bot = new EventEmitter()
-  Object.assign(bot, { registry, game: { minY: 62 }, output: '', entities: {}, interrupt_code: false,
+  Object.assign(bot, { isAlive: true, health: 20, registry, game: { minY: 62 }, output: '', entities: {}, interrupt_code: false,
     entity: { id: 1, position: new Vec3(.5, raised ? 68 : 64, .5), height: 1.8, onGround: true },
     inventory: { items: () => [{ type: registry.itemsByName.dirt.id, name: 'dirt', count: 64 }] },
     modes: { pause() {} }, mutations: [], installed: [] })
