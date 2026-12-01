@@ -69,6 +69,13 @@ async function main() {
   press(); holdClimbableDrift(fake, node(64), climbables)
   assert.deepEqual(controls, { forward: false, jump: false, sprint: false }, 'drifted up: stop pushing')
 
+  fake.entity.position = new Vec3(385.5, 71, 50.5)
+  fake.entity.onGround = true
+  press(); holdClimbableDrift(fake, node(70), climbables)
+  assert.deepEqual(controls, { forward: true, jump: false, sprint: true }, 'grounded descent from a vine must keep moving')
+  fake.entity.onGround = false
+  fake.entity.position = new Vec3(2.5, 64 + CLIMB_DRIFT_TOLERANCE + 0.1, 0.5)
+
   press(); holdClimbableDrift(fake, node(66), climbables)
   assert.deepEqual(controls, { forward: true, jump: true, sprint: true }, 'planned climb is untouched')
 

@@ -10,7 +10,7 @@
 // searches prefer routes that keep the feet out of vines and ladders.
 const CLIMBABLE_HORIZONTAL_COST = 2
 // Height above the next path node, while in a climbable block, at which the
-// bot stops pushing and lets the climbable lower it back to the node.
+// airborne bot stops pushing and lets the climbable lower it back to the node.
 const CLIMB_DRIFT_TOLERANCE = 0.5
 
 function penalizeClimbableNeighbors (movements, node, neighbors) {
@@ -28,7 +28,8 @@ function holdClimbableDrift (bot, next, climbables) {
   if (!feet || !climbables?.has(feet.type)) return
   if (next.y > position.y) return
   bot.setControlState('jump', false)
-  if (position.y - next.y > CLIMB_DRIFT_TOLERANCE) {
+  // A grounded bot can legitimately be above a downhill node; it must walk off the edge.
+  if (!bot.entity.onGround && position.y - next.y > CLIMB_DRIFT_TOLERANCE) {
     bot.setControlState('forward', false)
     bot.setControlState('sprint', false)
   }
