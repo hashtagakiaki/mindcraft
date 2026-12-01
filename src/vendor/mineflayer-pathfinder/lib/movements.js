@@ -533,13 +533,11 @@ class Movements {
     cost2 += this.safeOrBreak(blockC2, toBreak2, node)
     if (blockD2.height - block0.height > 1.2) cost2 += this.safeOrBreak(blockD2, toBreak2, node)
 
-    if (cost1 < cost2) {
-      cost += cost1
-      toBreak.push(...toBreak1)
-    } else {
-      cost += cost2
-      toBreak.push(...toBreak2)
-    }
+    // The body crosses the corner over both side columns at once and the executor steers
+    // straight at the target, so one clear side is not a way through: the bot pressed into
+    // the blocked corner and stalled (mindcraft-qa scripted walks, 2026-12-01).
+    cost += cost1 + cost2
+    toBreak.push(...toBreak1, ...toBreak2)
     if (!Number.isFinite(cost) || cost > this.maxMoveCost) return
 
     cost += this.safeOrBreak(this.getBlock(node, dir.x, y, dir.z), toBreak, node)

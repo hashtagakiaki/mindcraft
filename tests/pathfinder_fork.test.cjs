@@ -381,12 +381,60 @@ function testWaterExitPredictionHoldsJump () {
   assert.equal(state.control.jump, true, 'a simulated step out of water holds jump')
 }
 
+// A diagonal move crosses the corner over both side columns, so both must be clear at the
+// body's height. With one side blocked the bot pressed into the corner and stalled: a jump
+// up between a grass step and a log at head height, and a flat move past a leaf block
+// (mindcraft-qa scripted walks on seed 42, 2026-12-01).
+function testDiagonalNeedsBothSides () {
+  const { Movements } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  const registry = req('prismarine-registry')('1.21.1')
+  const Block = req('prismarine-block')(registry)
+  const key = p => `${p.x},${p.y},${p.z}`
+  const diagonalJumps = extra => {
+    const blocks = new Map([
+      ...[[0, 0], [1, 0], [0, -1], [1, -1], [0, 1], [-1, 0]].map(([x, z]) => [key({ x, y: 63, z }), 'stone']),
+      [key({ x: 1, y: 64, z: -1 }), 'grass_block'], // the step the jump lands on
+      ...extra
+    ])
+    const bot = {
+      registry, version: '1.21.1', game: { minY: -64, height: 384, dimension: 'overworld' },
+      entity: { position: new Vec3(0.5, 64, 0.5), onGround: true, effects: {} },
+      inventory: { items: () => [], slots: [] },
+      pathfinder: { bestHarvestTool: () => null },
+      supportFeature: () => false,
+      blockAt (position) {
+        const p = position.floored()
+        const block = Block.fromStateId(registry.blocksByName[blocks.get(key(p)) ?? 'air'].defaultState, 0)
+        block.position = p
+        return block
+      }
+    }
+    const movements = Object.assign(new Movements(bot), { allowParkour: false, canDig: false })
+    const neighbors = []
+    movements.getMoveDiagonal(new Move(0, 64, 0, 0, 0), { x: 1, z: -1 }, neighbors)
+    return neighbors.filter(n => n.x === 1 && n.z === -1).length
+  }
+  assert.equal(diagonalJumps([]), 1, 'an open corner allows the diagonal jump up')
+  assert.equal(diagonalJumps([[key({ x: 1, y: 64, z: 0 }), 'grass_block']]), 1,
+    'a step under the jumping body on one side keeps the diagonal jump')
+  assert.equal(diagonalJumps([[key({ x: 1, y: 64, z: 0 }), 'grass_block'], [key({ x: 0, y: 66, z: -1 }), 'dark_oak_log']]), 0,
+    'a step on one side and a log at head height on the other block the diagonal jump')
+  assert.equal(diagonalJumps([[key({ x: 0, y: 66, z: -1 }), 'dark_oak_log']]), 0,
+    'a log at head height on one side blocks the diagonal jump')
+  const flat = [[key({ x: 1, y: 64, z: -1 }), 'air'], [key({ x: 1, y: 63, z: -1 }), 'stone']]
+  assert.equal(diagonalJumps(flat), 1, 'an open corner allows the flat diagonal move')
+  assert.equal(diagonalJumps([...flat, [key({ x: 0, y: 64, z: -1 }), 'dark_oak_leaves']]), 0,
+    'a leaf block at the feet on one side blocks the flat diagonal move')
+}
+
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
   testFullStopDoesNotRecenterOverAir()
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()
+  testDiagonalNeedsBothSides()
   await testGotoContract()
   await testProtectedAreasForbidRouteEdits()
   await testDeathEndsRouteDig()

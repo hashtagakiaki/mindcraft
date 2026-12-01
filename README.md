@@ -216,6 +216,7 @@ pathfinderは `src/vendor/mineflayer-pathfinder/` のfork（mineflayer-pathfinde
 - `bot.pathfinder.tickPaused()` がtrueの間は移動ループを止める。navigation policyは所有する経路編集のサーバー確認待ちの間これを使う（旧 `bot.on` の差し替え）。
 - 死亡したら経路の掘削状態を解除する。mineflayerは死亡時に `diggingAborted` のlistenerを外してから掘削を取り消すため、upstreamでは掘削中に死ぬと、respawn後も別の掘削が終わるまで移動ループが何もしない。
 - 次ノード到達予測用に `Physics` を公開する。
+- 斜め移動（平地・1段の跳び上がりとも）は、両側の列とも体の高さが通れることを条件にする（ふさがっていれば掘る費用を足す）。upstreamは片側が空いていれば角を横切れるとみなすが、移動制御は目標へまっすぐ向かうので体は両側の列にかかる。草の段と頭の高さの原木に挟まれた角や、樹冠の葉の角に押し付けられて動けなくなり、停滞で失敗していた（2026-12-01、seed 42の自然地形で80ブロック歩く台本。修正前はスポーンから東へ8回中3回失敗、修正後の4方向20回は19回成功）。
 - 既定のMovementsは、頭のマスが水で満たされたノード（水・海草・昆布・気泡柱・waterloggedのブロック。判定は `Movements.isWaterFilled`）を計画しない（`allowSubmerged=false`）。足だけの渡渉と水面の泳ぎは計画し、水没したノードからは上へ向かう移動だけを残す。`allowSubmerged=true` にするのは危険脱出と水生mobとの戦闘だけ。危険脱出が真上だけに探索を絞るのは、掘らずに息のできる開いた水柱のときだけ。ふたのある列は、横の出口と掘削時間込みのcostで比べる（石のふたを素手で掘ると溺れるため）。2026-11-06のBot3溺死（`collectBlock` が天井まで水で満たされた横穴を経路に選んだ）の対策。
 - `bot.navigationProtection.contains(position)` が真の位置では、経路の掘削（`safeToBreak`）と足場・塔の設置候補を作らない。保護範囲は後述の共有 protected area で、forkのMovementsを使う探索（危険脱出の探索を含む）に効く。他依存のMovementsを渡すpluginの経路編集は、navigation policyの編集ゲートが同じ範囲で拒否する。
 

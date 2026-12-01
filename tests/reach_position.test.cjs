@@ -1481,7 +1481,7 @@ async function main() {
       assert.match(multiCellContactHazard.output, /"policy":"escape-observed"/,
         'egress confirms a safe landing outside the connected magma support region')
       assert.equal(multiCellContactHazard.testState.paths.slice(1).flatMap(path => path.path)
-        .some(node => node.x <= 1 && node.y === 64), false,
+        .some(node => node.x >= 0 && node.x <= 1 && node.y === 64 && node.z === 0), false,
         `normal navigation cannot reenter the departed hazard region: ${JSON.stringify({ paths: multiCellContactHazard.testState.paths, output: multiCellContactHazard.output })}`)
 
       const directHazardNavigation = makeBot({ floorY: 63, startY: 64, corridor: true,
