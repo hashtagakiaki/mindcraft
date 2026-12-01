@@ -1048,6 +1048,7 @@ async function main() {
       args: [path.join(repo, 'src/utils/partial_read_capture.js')],
     },
     'minecraft_protocol_overrides.test.mjs',
+    'physics_collision.test.mjs',
     'place_store.test.cjs',
     'place_rpc.test.cjs',
     'block_placement.test.cjs',

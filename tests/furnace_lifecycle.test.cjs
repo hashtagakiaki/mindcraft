@@ -55,6 +55,7 @@ async function loadRuntime() {
     ['src/utils/mcdata.js', 'src/utils/mcdata.js'],
     ['src/utils/partial_read_capture.js', 'src/utils/partial_read_capture.js'],
     ['src/utils/minecraft_protocol_overrides.js', 'src/utils/minecraft_protocol_overrides.js'],
+    ['src/utils/physics_collision.js', 'src/utils/physics_collision.js'],
     ['settings.js', 'settings.js']
   ]
   for (const [source, target] of copies) {

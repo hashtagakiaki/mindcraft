@@ -13,6 +13,7 @@ import { navigationPredictionPlugin } from '../agent/library/navigation_predicti
 import { navigationEditGatePlugin } from '../agent/library/navigation_policy.js';
 import { createMinecraftConnectionProtocolOptions } from './minecraft_protocol_overrides.js';
 import { capturePartialReadErrors } from './partial_read_capture.js';
+import './physics_collision.js';
 const armorManager = plugin;
 let mc_version = settings.minecraft_version;
 let mcdata = null;

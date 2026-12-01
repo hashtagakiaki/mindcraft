@@ -26,6 +26,7 @@ function setupFixture(root) {
   write('src/agent/library/navigation_policy.js', 'export const navigationEditGatePlugin = () => {};')
   write('src/utils/minecraft_protocol_overrides.js', 'export const createMinecraftConnectionProtocolOptions = () => ({});')
   write('src/utils/partial_read_capture.js', 'export const capturePartialReadErrors = () => {};')
+  write('src/utils/physics_collision.js', '')
   for (const [name, source] of Object.entries({
     mineflayer: 'export const createBot = () => {};',
     'prismarine-item': 'export default () => class Item {};',
