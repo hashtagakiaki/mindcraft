@@ -535,9 +535,11 @@ class Movements {
 
     // The body crosses the corner over both side columns at once and the executor steers
     // straight at the target, so one clear side is not a way through: the bot pressed into
-    // the blocked corner and stalled (mindcraft-qa scripted walks, 2026-12-01).
+    // the blocked corner and stalled (mindcraft-qa scripted walks, 2026-12-01). A blocked
+    // side is not dug for the corner either; straight moves reach the same cell, and digging
+    // every corner multiplied route digs (82-146 instead of 8-23 per cooked-mutton run).
+    if (toBreak1.length > 0 || toBreak2.length > 0) return
     cost += cost1 + cost2
-    toBreak.push(...toBreak1, ...toBreak2)
     if (!Number.isFinite(cost) || cost > this.maxMoveCost) return
 
     cost += this.safeOrBreak(this.getBlock(node, dir.x, y, dir.z), toBreak, node)

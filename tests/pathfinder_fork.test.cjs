@@ -382,16 +382,16 @@ function testWaterExitPredictionHoldsJump () {
 }
 
 // A diagonal move crosses the corner over both side columns, so both must be clear at the
-// body's height. With one side blocked the bot pressed into the corner and stalled: a jump
-// up between a grass step and a log at head height, and a flat move past a leaf block
-// (mindcraft-qa scripted walks on seed 42, 2026-12-01).
+// body's height without digging. With one side blocked the bot pressed into the corner and
+// stalled: a jump up between a grass step and a log at head height, and a flat move past a
+// leaf block (mindcraft-qa scripted walks on seed 42, 2026-12-01).
 function testDiagonalNeedsBothSides () {
   const { Movements } = pathfinderFork()
   const Move = pathfinderFork('./lib/move')
   const registry = req('prismarine-registry')('1.21.1')
   const Block = req('prismarine-block')(registry)
   const key = p => `${p.x},${p.y},${p.z}`
-  const diagonalJumps = extra => {
+  const diagonalJumps = (extra, canDig = false) => {
     const blocks = new Map([
       ...[[0, 0], [1, 0], [0, -1], [1, -1], [0, 1], [-1, 0]].map(([x, z]) => [key({ x, y: 63, z }), 'stone']),
       [key({ x: 1, y: 64, z: -1 }), 'grass_block'], // the step the jump lands on
@@ -410,7 +410,7 @@ function testDiagonalNeedsBothSides () {
         return block
       }
     }
-    const movements = Object.assign(new Movements(bot), { allowParkour: false, canDig: false })
+    const movements = Object.assign(new Movements(bot), { allowParkour: false, canDig })
     const neighbors = []
     movements.getMoveDiagonal(new Move(0, 64, 0, 0, 0), { x: 1, z: -1 }, neighbors)
     return neighbors.filter(n => n.x === 1 && n.z === -1).length
@@ -426,6 +426,8 @@ function testDiagonalNeedsBothSides () {
   assert.equal(diagonalJumps(flat), 1, 'an open corner allows the flat diagonal move')
   assert.equal(diagonalJumps([...flat, [key({ x: 0, y: 64, z: -1 }), 'dark_oak_leaves']]), 0,
     'a leaf block at the feet on one side blocks the flat diagonal move')
+  assert.equal(diagonalJumps([...flat, [key({ x: 0, y: 64, z: -1 }), 'dirt']], true), 0,
+    'a diggable side is not dug for the corner; straight moves reach the cell')
 }
 
 async function main () {
