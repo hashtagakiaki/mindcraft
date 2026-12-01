@@ -257,6 +257,12 @@ function inject (bot) {
     trimPassedNodes(path, bot.entity.position)
   }
 
+  // Same standing block, whether or not centerPlainNodes moved the node onto
+  // the block's surface.
+  function sameSpot (a, b) {
+    return Math.floor(a.x) === Math.floor(b.x) && Math.floor(a.z) === Math.floor(b.z) && Math.abs(a.y - b.y) < 1
+  }
+
   function isPositionNearPath (pos, path) {
     let prevNode = null
     for (const node of path) {
@@ -475,7 +481,14 @@ function inject (bot) {
       pathFromPlayer(results.path)
       bot.emit('path_update', results)
       astartTimedout = results.status === 'partial'
+      const target = path[0]
       path = astartTimedout && stateMovements.waitForFullPath ? [] : results.path
+      // autonomy fork: every partial result starts again at the search start,
+      // and pathFromPlayer trims the nodes the bot has reached before the
+      // centered arrival check below can see them. Upstream never counted that
+      // progress, so a search running longer than the stuck timeout reset the
+      // path of a bot that was walking normally.
+      if (target && !path.some(node => sameSpot(node, target))) lastNodeTime = performance.now()
     }
 
     if (bot.pathfinder.LOSWhenPlacingBlocks && returningPos) {

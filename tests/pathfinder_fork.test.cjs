@@ -41,6 +41,66 @@ function testTrimKeepsMoveBeforeEditNode () {
   const landed = [move(-27.5, 62, 2.5), move(-28.5, 63, 2.5), move(-25.5, 63, 2.5)]
   trimPassedNodes(landed, new Vec3(-27.6, 62.4, 2.5))
   assert.equal(landed[0].x, -28.5, 'after landing, the passed drop target is dropped')
+
+  // Scripted walk on seed 42 (2026-12-01): just after stepping off the canopy toward the
+  // water below, a replan kept the ledge node, the bot stopped steering and landed beside
+  // the water column.
+  const ledge = [move(-27.5, 82, 2.5), move(-26.5, 62, 2.5), move(-25.5, 63, 2.5)]
+  trimPassedNodes(ledge, new Vec3(-26.39, 81.77, 2.5))
+  assert.equal(ledge[0].y, 62, 'the ledge a drop starts from is passed once the bot steps off it')
+}
+
+async function testLongSearchCountsTrimmedNodes () {
+  // mindcraft-qa scripted walks (2026-12-01): while a slow search kept returning partial
+  // routes, the bot walked past 7 to 16 nodes in 3.5 s and the route was still reset as stuck.
+  const { pathfinder, Movements, goals } = pathfinderFork()
+  const { performance } = require('node:perf_hooks')
+  const registry = req('prismarine-registry')('1.21.1')
+  const Block = req('prismarine-block')(registry)
+  const { Physics } = req('prismarine-physics')
+  const blockAt = position => {
+    const p = position.floored()
+    const block = Block.fromStateId(registry.blocksByName[p.y === 63 && Math.abs(p.z) <= 1 ? 'stone' : 'air'].defaultState, 0)
+    block.position = p
+    return block
+  }
+  const bot = Object.assign(new EventEmitter(), {
+    registry, version: '1.21.1', game: { minY: -64, height: 384, dimension: 'overworld', gameMode: 'survival' },
+    entity: {
+      position: new Vec3(0.5, 64, 0.75), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false,
+      isInWeb: false, yaw: 0, pitch: 0, effects: {}, attributes: {}, height: 1.8, eyeHeight: 1.62
+    },
+    jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, entities: {}, inventory: { items: () => [], slots: [] },
+    heldItem: null, supportFeature: () => false, controlState: {}, look: async () => {}, blockAt,
+    setControlState (name, value) { this.controlState[name] = value }, clearControlStates () { this.controlState = {} },
+    getControlState (name) { return Boolean(this.controlState[name]) }
+  })
+  bot.physics = Physics(registry, { getBlock: blockAt })
+  pathfinder(bot)
+  bot.pathfinder.setMovements(Object.assign(new Movements(bot), { allowParkour: false, canDig: false, scafoldingBlocks: [] }))
+  bot.pathfinder.thinkTimeout = 1e9
+  bot.pathfinder.tickTimeout = 0.05 // a couple of node expansions per tick on the clock below
+  const resets = []
+  const realNow = performance.now
+  let clock = realNow.call(performance)
+  performance.now = () => (clock += 0.01)
+  try {
+    bot.pathfinder.setGoal(new goals.GoalBlock(1000, 64, 0))
+    bot.on('path_reset', reason => resets.push(reason))
+    // 6 s of 50 ms ticks. The bot walks 0.25 blocks a tick, a quarter block off the node
+    // centres: close enough for the trim to drop each node, never close enough to arrive.
+    for (let tick = 0; tick < 120; tick++) {
+      clock += 50
+      bot.emit('physicsTick')
+      bot.entity.position = new Vec3(0.5 + 0.25 * (tick + 1), 64, 0.75)
+    }
+    bot.removeAllListeners('path_reset')
+  } finally {
+    performance.now = realNow
+    bot.pathfinder.setGoal(null)
+  }
+  assert.ok(bot.entity.position.x > 30, 'the fixture walked the bot along the route')
+  assert.deepEqual(resets, [], 'a bot walking past nodes during a long search is not reset as stuck')
 }
 
 const { EventEmitter } = require('node:events')
@@ -437,6 +497,7 @@ async function main () {
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
+  await testLongSearchCountsTrimmedNodes()
   await testGotoContract()
   await testProtectedAreasForbidRouteEdits()
   await testDeathEndsRouteDig()

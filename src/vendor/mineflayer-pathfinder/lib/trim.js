@@ -39,7 +39,9 @@ function trimPassedNodes (path, position) {
     const d12 = n1.distanceSquared(n2)
     // A node above the bot has not been passed: mid-jump the next step up can look
     // closer, and dropping this node would leave one that is two blocks too high.
-    const passed = !n2Edits && d12 > d2 && position.y >= n1.y
+    // The start of a drop is the exception: once the bot has stepped off it toward
+    // the lower node, keeping it turned the falling bot back toward the ledge.
+    const passed = !n2Edits && d12 > d2 && (position.y >= n1.y || n2.y < n1.y)
     minI += reached || passed ? 1 : 0
   }
 
