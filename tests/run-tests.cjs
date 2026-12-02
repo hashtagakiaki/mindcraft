@@ -105,6 +105,7 @@ async function setupFarmFixture(root) {
   await write(root, 'src/agent/library/block_placement.js', await readFile(path.join(repo, 'src/agent/library/block_placement.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/navigation_policy.js', await readFile(path.join(repo, 'src/agent/library/navigation_policy.js')))
+  await write(root, 'src/agent/library/navigation_progress.js', await readFile(path.join(repo, 'src/agent/library/navigation_progress.js')))
   await write(root, 'src/agent/library/mining_sync.js', await readFile(path.join(repo, 'src/agent/library/mining_sync.js')))
   await write(root, 'src/agent/library/crafting_sync.js', await readFile(path.join(repo, 'src/agent/library/crafting_sync.js')))
   await write(root, 'src/agent/library/index.js', await readFile(path.join(repo, 'src/agent/library/index.js')))
@@ -164,6 +165,7 @@ async function setupNavigationFixture(root) {
   await write(root, 'src/agent/library/block_placement.js', await readFile(path.join(repo, 'src/agent/library/block_placement.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/navigation_policy.js', await readFile(path.join(repo, 'src/agent/library/navigation_policy.js')))
+  await write(root, 'src/agent/library/navigation_progress.js', await readFile(path.join(repo, 'src/agent/library/navigation_progress.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/crafting_sync.js', await readFile(path.join(repo, 'src/agent/library/crafting_sync.js')))
   await write(root, 'src/agent/library/native_sdk.js', await readFile(path.join(repo, 'src/agent/library/native_sdk.js')))
@@ -1029,6 +1031,7 @@ async function main() {
     'surface_navigation.test.cjs',
     'climbable_navigation.test.cjs',
     'pathfinder_fork.test.cjs',
+    'navigation_progress.test.cjs',
     'enemy_retreat.test.cjs',
     'entity_search.test.cjs',
     'skip_night.test.cjs',

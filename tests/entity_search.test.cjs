@@ -21,7 +21,7 @@ async function setup(root) {
   await writeFile(path.join(root, 'settings.js'), 'export default {}')
   await writeFile(path.join(root, 'src/agent/settings.js'), 'export default {}')
   await writeFile(path.join(root, 'src/utils/mcdata.js'), 'export const isHostile=e=>e.type==="hostile"; export const getBlockId=()=>1;')
-  for (const name of ['skills', 'world', 'block_placement', 'block_interaction', 'operation_context', 'navigation_policy', 'crafting_sync'])
+  for (const name of ['skills', 'world', 'block_placement', 'block_interaction', 'operation_context', 'navigation_policy', 'navigation_progress', 'crafting_sync'])
     await writeFile(path.join(root, `src/agent/library/${name}.js`), await readFile(path.join(__dirname, `../src/agent/library/${name}.js`)))
   require('node:fs').cpSync(path.join(__dirname, '../src/vendor'), path.join(root, 'src/vendor'), { recursive: true })
 }

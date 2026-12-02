@@ -28,6 +28,7 @@ export function interactionEye(bot) { return bot.entity.position }
   await write(root, 'src/agent/library/block_placement.js', await readFile(path.join(repo, 'src/agent/library/block_placement.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/navigation_policy.js', await readFile(path.join(repo, 'src/agent/library/navigation_policy.js')))
+  await write(root, 'src/agent/library/navigation_progress.js', await readFile(path.join(repo, 'src/agent/library/navigation_progress.js')))
   await write(root, 'src/agent/library/world.js', `
 import { resolveBlockInteraction } from './block_interaction.js'
 export function getNearestBlock(_bot, kind) { return kind === 'farmland' ? globalThis.farmFixture?.soil ?? null : globalThis.farmFixture?.nearestChest ?? null }

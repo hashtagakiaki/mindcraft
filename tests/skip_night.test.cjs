@@ -41,7 +41,7 @@ export const isHuntable = () => false;
 `)
   for (const relative of [
     'src/agent/library/skills.js', 'src/agent/library/block_interaction.js', 'src/agent/library/block_placement.js',
-    'src/agent/library/crafting_sync.js', 'src/agent/library/operation_context.js', 'src/agent/library/navigation_policy.js',
+    'src/agent/library/crafting_sync.js', 'src/agent/library/operation_context.js', 'src/agent/library/navigation_policy.js', 'src/agent/library/navigation_progress.js',
     'src/agent/library/world.js', 'src/agent/library/native_sdk.js', 'src/agent/modes.js',
   ]) await write(root, relative, await readFile(path.join(repo, relative)))
 }
