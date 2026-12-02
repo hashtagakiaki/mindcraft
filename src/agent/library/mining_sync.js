@@ -227,7 +227,10 @@ function installDigContract (bot, state, options) {
   bot.dig = async function (block, forceLook, digFace) {
     const owner = operationContext()
     const ownerCall = operationCallContext()
-    const origin = !owner ? 'unattributed' : ownerCall?.skill === 'collectBlock' ? 'collect'
+    // A dig the pathfinder issues for a route node is a route dig whichever skill owns the route
+    // (goToPosition reaches it through reachPosition, approaches through their own skills).
+    const routeDig = bot.pathfinder?.isMining?.() === true
+    const origin = !owner ? 'unattributed' : routeDig ? 'navigation' : ownerCall?.skill === 'collectBlock' ? 'collect'
       : ownerCall?.phase === 'navigation' || ownerCall?.skill?.toLowerCase().includes('goto') ? 'navigation'
         : ownerCall?.id ? 'explicit_skill' : 'reflex'
     const record = (type, detail = {}) => {

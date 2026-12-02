@@ -378,6 +378,27 @@ async function main() {
     assert.equal(exclusion({ position: block.position.offset(1, 0, 0) }), 0)
   }
   {
+    // Inside a skill call, a dig the pathfinder issues for its route is a route dig: a rejected one is
+    // excluded from the next plan. The same skill digging on its own keeps its explicit origin.
+    const context = await import(require('node:url').pathToFileURL(
+      path.join(fixtureRuntime, 'src/agent/library/operation_context.js')))
+    for (const routeDig of [true, false]) {
+      const { bot, block } = fixture()
+      const recorded = []
+      bot.pathfinder.movements = { exclusionAreasBreak: [] }
+      bot.pathfinder.isMining = () => routeDig
+      bot.canDigBlock = () => false
+      const operation = context.createOperationContext({ id: 7, label: 'fixture', controller: new AbortController() },
+        { bot, currentTaskId: 'task' }, { intentEpoch: 0 })
+      operation.taskRecord = (type, detail) => recorded.push({ type, ...detail })
+      await context.runOwnedOperation(operation, () => context.trackSkill('reachPosition',
+        () => rejects(bot.dig(block, true), /not diggable/))())
+      const rejected = recorded.find(event => event.type === 'bot_dig_rejected')
+      assert.equal(rejected.origin, routeDig ? 'navigation' : 'explicit_skill')
+      assert.equal(bot.pathfinder.movements.exclusionAreasBreak.length, routeDig ? 1 : 0)
+    }
+  }
+  {
     const { bot, block } = fixture()
     bot.blockAt = () => ({ ...block, type: 0, name: 'air' })
     await rejects(bot.dig(block, 'ignore'), /Target block changed/)
