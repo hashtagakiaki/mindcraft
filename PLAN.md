@@ -120,19 +120,47 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 
 ### 各段で共通すること
 
-- 順番：offline の fixture → 隔離 server での確認 → `autonomy` に commit/push → qa の compare → 手動play への bot-only apply（親の継続指示に従う）。段階0は bot の挙動を変えないので apply しない。
+- 順番：offline の fixture → 隔離 server での確認 → `autonomy` に commit/push → qa の compare → 手動play への bot-only apply（親の継続指示に従う。診断の記録だけの変更も対象）。
 - 必須の offline suite（`tests/run-tests.cjs`）と、関連する fixture（`reach_position`、`pathfinder_fork`、`recovery_replanning`、`enemy_retreat`、`interaction_confirmation`、`surface_navigation`）を通す。
 - **受入の決め方**：場面ごとに、期待する結果・`code`・終了時の状態・編集の数を先に書く。比較は同じ seed・同じ初期位置・同じ試行数・同じ `--jobs` で行い、悪化のしきい値は比較の前に決める。
 - qa の compare：`python3 -m mindcraft_qa run --commit <前> --commit <後>`、`summary`・`verdict`。
 
-### 段階0：移動ベンチ
+### 段階0：移動ベンチ（2026-12-02 実施）
 
-- **方式**：mindcraft-eval の `run_mindcraft.py --scripted` を使う。生成した case に `.mjs` の台本（`run(execute, signal)`）を並べ、本物の agent・mode・diagnostics・native の編集方針で動かす。`--seed` / `--repeat` で繰り返す。LLM には判断させない。
-  - `isolated_smoke.py` は使わない。seed で生成する world を扱えず、mode が止まり、`nativeNavigationNoEdits` が固定で、手順が順番実行だけで、diagnostics の記録がないため。
-- **足りないものを足す**：diagnostics に、脱出の開始・成功・失敗、経路のリセットとその理由、探索の世代、編集の実行を出す。
-- **場面**：平地と自然地形の歩行（4方向×3）、角・斜め、蔦の下り、深い水面での待機（mode を動かした状態）、ふたのある水、素手の石壁と歩ける遠回り、柱登り、裂け目の縁、追従中の危険脱出、戦闘中の脱出、作業中のユーザー停止。同時に起きる場面と停止は台本で起こす。
-- **記録するもの**：case・seed・初期位置・mode・policy、結果と `code`、時間、経路の掘削数、stuck リセット、脱出の回数、timeout、取れなかった値。
-- **完了**：今の `autonomy` での基準値を、場面ごとに3回以上記録する。各場面の期待値と、以降の段の悪化しきい値を決める。
+- **置き場所と実行**：場面は mindcraft-eval の `cases/movement/`（地形を置く宣言的 scenario と、同名の `.mjs` 台本）。台本は `skills.goToPosition` で目標へ順に移動する。モデルは呼ばない。実行と集計は mindcraft-qa から行う。
+  - `python3 -m mindcraft_qa run --scripted --commit <前> --commit <後> --case cases/movement/<場面>.json ... --repeat 3 --jobs 2 --results-root <空のdir>`
+  - `python3 -m mindcraft_qa summary --results <dir> --movement`
+  - `isolated_smoke.py` は使わない。seed の world や mode・diagnostics を扱えないため。
+- **足したもの**：
+  - mindcraft：脱出の開始と結果（`hazard_egress_started` / `hazard_egress_finished`）、path update の探索状態。pathfinder の掘削を、どの skill の中でも経路の掘削（`navigation`）に分類する（`cd790ce`。これまで `goToPosition` 中の掘削は `explicit_skill` になり、拒否された経路の掘削を次の経路から外していなかった）。
+  - mindcraft-eval：scenario の採点に `position`（目標マスへの到着）。`--scripted` / `--repeat` を宣言的 scenario の case でも使える。
+  - mindcraft-qa：`run --scripted`、移動の指標（経路の掘削、探索状態ごとの経路更新、理由ごとの経路リセット、脱出の開始・成功・失敗、移動の SDK 呼び出しごとの結果と時間）、`summary --movement`。
+- **基準値**（`cd790ce`、各3回、`--jobs 2`。移動時間は1回の試行の移動呼び出しの合計。値は3回の範囲）：
+
+| 場面 | 到着 | 移動時間 | 経路の掘削 | 経路リセット | 途中経路の更新 | 脱出 |
+|---|---|---|---|---|---|---|
+| `flat-square`（4区間） | 3/3 | 15.2〜15.4秒 | 0 | 0 | 0 | 0 |
+| `stone-wall-detour` | 3/3 | 15.1〜20.2秒 | 3〜4 | 3〜4 | 22〜26 | 0 |
+| `corners` | 3/3 | 25.6〜25.8秒 | 2 | 2 | 75〜79 | 0 |
+| `vine-descent` | 3/3 | 59.2〜59.3秒 | 7 | 7 | 26〜30 | 0 |
+| `pillar-climb` | 3/3 | 5.8〜5.9秒 | 0 | 4 | 6〜9 | 0 |
+| `ravine-edge` | 3/3 | 6.5〜7.2秒 | 0 | 0 | 8〜12 | 0 |
+| `lidded-water` | 3/3 | 11.9〜12.0秒 | 0 | 2 | 7〜9 | 2 |
+| `deep-water-wait`（60秒待機＋岸へ） | 3/3 | 6.3〜7.0秒 | 0 | 50〜51 | 0〜1 | 51〜52（mode の発火 50〜52） |
+
+- **観測**：
+  - `stone-wall-detour` と `corners` は、歩ける経路があるのに素手で石を掘る（B）。
+  - `vine-descent` は蔦を使わず、高台の石を素手で7段掘り下げる（1段約7.7秒）。
+  - `deep-water-wait` は compare6 の水面ループを再現する。約1.2秒ごとに submerged が発火し、目が水面に出た約0.14秒後に脱出が「成功」して、また沈む。qa は3回とも `reflex_conflict` と `survival` を出す。
+- **各場面の期待値**（作り直しの後）：
+  - 段階2の後：`deep-water-wait` の脱出が0回。`lidded-water` の脱出は1回で終わる。
+  - 段階3の後：`stone-wall-detour` と `corners` の経路の掘削が0回。
+  - `vine-descent` の蔦の使い方は経路のコスト（D）の問題でもあるため、この計画では経路の掘削が増えないことだけを求める。
+- **悪化の判定**（段階1以降の比較。前後を同じ `--jobs 2`・3回以上で流す）：
+  - 到着が1回でも減ったら悪化。
+  - 移動時間の平均が基準値の平均より20%を超えて長ければ悪化。ただし `stone-wall-detour` は試行間の幅が大きいので、最大値（20.2秒）の20%増しまでは許す。
+  - 期待値で減らす場面を除き、経路の掘削・脱出の回数が基準値の最大値を超えたら悪化。
+- **測れていない場面**：追従中の危険脱出、戦闘中の脱出、作業中のユーザー停止、自然地形の歩行。宣言的 scenario では mob や相手のプレイヤーを置けず、台本から停止も送れない。段階2の契約は offline の fixture で確かめ、ベンチへの追加は段階2の最初に方式を決める。
 
 ### 段階1：進捗の記録を一本化する
 
@@ -175,8 +203,7 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 - 予算切れで歩けるところまで進んでから新しい世代を始めるか、すぐ `search_limit` で返すか。地下の場面の測定で決める。
 - `runStaticNavigation` の経由点の探索と goto 内の探索を1つにまとめるか（決定事項3）。
 - 戦闘の部品で盾をどう使うか（今の pvp の動作を保つか、使わないか）。段階2の最初に `PVP.js` と既存の戦闘 skill を読んで決める。
-- 水面・脱出・到着の持続の長さ（段階0で決める）。
-- `--scripted` は `world_seed` の case が前提で、宣言的な `scenario`（地形を置く case）とは組み合わせられない。ふたのある水・石壁などを seed の world で作れない場合は、台本の中でブロックを置くか、`scenario` 側で台本を動かせるようにする。段階0の最初に決める。
+- 水面・脱出の持続の長さ。段階0のベンチでは決められる値が出なかった（今は一瞬の観測で成功している）。段階2で浮上入力を入れたあと、`deep-water-wait` と `lidded-water` で測って決める。
 
 ## レビューへの対応（PLAN_REVIEW.md、2026-12-02）
 
