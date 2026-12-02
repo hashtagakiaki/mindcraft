@@ -1358,7 +1358,13 @@ async function main() {
       const roof = { x: 0, y: 66, z: 0, name: 'stone' }
       const sideExit = makeBot({ hazards: waterColumn, solidBlocks: [roof] })
       sideExit.entity.onGround = false
+      const egressEvents = []
+      sideExit._mindcraftDiagnosticRecord = (type, event) => { egressEvents.push({ type, ...event }); return true }
       assert.equal(await skills.escapeHazard(sideExit), true)
+      assert.deepEqual(egressEvents.filter(event => event.type.startsWith('hazard_egress_')).map(event => [event.type, event.hazard, event.result ?? null]),
+        [['hazard_egress_started', 'water', null], ['hazard_egress_finished', 'water', 'escaped']], 'egress start and outcome are recorded')
+      assert.ok(egressEvents.some(event => event.type === 'navigation_step' && event.reason === 'path_update' && typeof event.status === 'string'),
+        'a path update records its search status')
       assert.equal(sideExit.testState.edits.length, 0,
         'an open exit beside a lidded column is taken instead of a bare-hand ceiling dig that drowns the bot')
 

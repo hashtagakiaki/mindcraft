@@ -38,7 +38,7 @@ function observeNavigation(bot, record, routeId, { onPlacementResolved = () => {
         const b = bot.blockAt?.(new Vec3(p.x, p.y, p.z));
         return { position: point(p), name: b?.name ?? null };
     };
-    const snapshot = reason => {
+    const snapshot = (reason, extra = {}) => {
         const entity = bot.entity;
         const next = plan(path[0]);
         const pos = entity?.position;
@@ -49,13 +49,13 @@ function observeNavigation(bot, record, routeId, { onPlacementResolved = () => {
             onGround: entity?.onGround ?? null, controls, mining: bot.pathfinder.isMining?.() ?? null,
             building: bot.pathfinder.isBuilding?.() ?? null,
             blocks: feet ? [block(feet.offset(0, -1, 0)), block(feet), block(feet.offset(0, 1, 0)),
-                block(feet.offset(0, 2, 0))] : [], nextBlock: next?.position ? block(next.position) : null });
+                block(feet.offset(0, 2, 0))] : [], nextBlock: next?.position ? block(next.position) : null, ...extra });
     };
     const onPath = result => {
         path = Array.isArray(result?.path) ? result.path : [];
         lastPlan = plan(path[0]);
         lastSignature = null;
-        snapshot('path_update');
+        snapshot('path_update', { status: result?.status ?? null, pathLength: path.length });
     };
     const onTick = () => {
         const next = plan(path[0]);
@@ -4204,9 +4204,28 @@ async function clearEyeBlock(bot, supplied, owner) {
 }
 
 export async function escapeHazard(bot, supplied = null, requestedGoal = null) {
-    let kind = observedHazard(bot);
+    const kind = observedHazard(bot);
     if (!kind || kind === 'water' && supplied?.allowSubmerged) return false;
     if (bot.pathfinder.goal?.observedEscape) throw new Error('Another hazard egress already owns this bot.');
+    const startedAt = Date.now();
+    const position = () => {
+        const p = bot.entity?.position;
+        return p ? { x: p.x, y: p.y, z: p.z } : null;
+    };
+    recordNavigationDiagnostic(bot, 'hazard_egress_started', { hazard: kind, position: position() });
+    const finish = (result, code = null) => recordNavigationDiagnostic(bot, 'hazard_egress_finished',
+        { hazard: kind, result, code, durationMs: Date.now() - startedAt, position: position() });
+    try {
+        const escaped = await runHazardEgress(bot, supplied, requestedGoal, kind);
+        finish('escaped');
+        return escaped;
+    } catch (error) {
+        finish(error?.name === 'ReachCancelledError' ? 'cancelled' : 'failed', error?.navigation?.code ?? null);
+        throw error;
+    }
+}
+
+async function runHazardEgress(bot, supplied, requestedGoal, kind) {
     const owner = operationContext() ?? getActionContext(bot);
     if (isActionCancelled(bot, owner)) throw Object.assign(new Error('Hazard egress cancelled.'), { name: 'ReachCancelledError' });
     if (kind === 'suffocation') {
