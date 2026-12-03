@@ -286,6 +286,18 @@ async function main() {
     assert.equal((await stuckRetreat).reason, 'user')
     assert.equal((await queuedCode).reason, 'user-stop')
     assert.equal(order.includes('stale-code'), false)
+
+    manager.beginUserIntent()
+    const waterEscape = manager.runAction('mode:self_preservation', async () => {
+      await new Promise(resolve => manager.getCancellationContext().signal.addEventListener('abort', resolve))
+    }, { timeout: 0, reflex: true })
+    await until(() => manager.selfPreservationActive())
+    manager.beginUserIntent()
+    const waitingTask = manager.runAction('action:codex-code', async () => { order.push('after-water-stop') }, { timeout: 0 })
+    await manager.stop('user')
+    assert.equal((await waterEscape).reason, 'user', 'user stop cancels self-preservation')
+    assert.equal((await waitingTask).reason, 'user-stop')
+    assert.equal(order.includes('after-water-stop'), false)
     console.log('action manager tests passed')
   } finally {
     await rm(root, { recursive: true, force: true })

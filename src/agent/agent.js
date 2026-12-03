@@ -1032,7 +1032,7 @@ export class Agent {
         if ((self_prompt || from_other_bot) && this.actions.userStopped)
             return false;
 
-        if (isHumanIntent && this.actions.executing) {
+        if (isHumanIntent && this.actions.executing && !this.actions.selfPreservationActive()) {
             const stopPromise = this.actions.stop('superseded');
             let deadline;
             const timedOut = Symbol('task-replacement-stop-deadline');
@@ -1133,7 +1133,7 @@ export class Agent {
         if (settings.agent_runtime === 'codex-session') {
             // Internal messages cannot launch a second actor alongside this task.
             if (this.codexRuntime?.active) return false;
-            if (this.actions.executing) {
+            if (this.actions.executing && !this.actions.selfPreservationActive()) {
                 const stopped = await this.actions.stop('superseded');
                 if (!isCurrent() || !stopped.stopped) return false;
             }

@@ -703,7 +703,8 @@ export class CodexRuntime {
             if (budgetReason) return;
             budgetReason = reason;
             this.abort.abort(`task-budget:${reason}`);
-            if (agent.actions.currentAction) void agent.actions.stop(`task-budget:${reason}`);
+            if (this.actionId != null && agent.actions.currentAction?.id === this.actionId)
+                void agent.actions.stop(`task-budget:${reason}`);
         };
         const elapsedBudget = config.task_budget_ms === null ? null
             : setTimeout(() => reachBudget('elapsed-time'), config.task_budget_ms);
@@ -772,6 +773,10 @@ export class CodexRuntime {
                 }
             }
             record('task_accepted', { source });
+            if (agent.actions.selfPreservationActive()) {
+                await agent.actions._awaitReflex('action:codex-code', this.abort.signal);
+                if (!current()) return false;
+            }
             const currentCapabilities = () => {
                 const connected = serverProxy.managementReady && serverProxy.socket?.connected === true;
                 return { vision: !!settings.allow_vision, place_memory: !!(connected && agent.places?.isEnabled()),

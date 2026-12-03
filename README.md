@@ -279,7 +279,7 @@ native操作結果の`operationsWithoutProgress`は確認済みの変更や移�
 
 死亡中は全modeの更新を止め、死亡時の被ダメージ情報と待機中の反射行動を次の生へ持ち越さない。リスポーン後は通常どおりmodeを再開する。[回帰fixture](tests/recovery_replanning.test.cjs)で確認する。
 
-全actionを中断する危険対応mode（`self_preservation`、`cowardice`、`self_defense`）の実行中に、Codexのコードやコマンドなどmode以外のactionが届いても、その反射行動は上書きされない。届いたactionは反射行動の終了を待ってから開始し、待機開始時に `action_waiting_for_reflex` を記録する。2026-10-28のplayでは、退避・反撃・瀕死退避の計152件が、Codexの次のコードに上書きされて途中で止まっていた。mode同士の優先順位、`stop()` による停止、operatorの新しい指示によるepochの更新は従来どおり反射行動より優先する。[action manager fixture](tests/action_manager.test.cjs) で確認する。
+全actionを中断する危険対応mode（`self_preservation`、`cowardice`、`self_defense`）の実行中に、Codexのコードやコマンドなどmode以外のactionが届いても、その反射行動は上書きされない。届いたactionは反射行動の終了を待ってから開始し、待機開始時に `action_waiting_for_reflex` を記録する。2026-10-28のplayでは、退避・反撃・瀕死退避の計152件が、Codexの次のコードに上書きされて途中で止まっていた。新しいoperator指示は実行中の `self_preservation` の完了を待ち、`cowardice` と `self_defense` は従来どおり置き換える。明示的な `stop()`、shutdown、management停止は `self_preservation` も取り消す。待機に新しい時間上限は設けず、脱出の既存上限を使う。[action manager fixture](tests/action_manager.test.cjs) で確認する。
 
 `self_preservation` の瀕死退避（直近3秒以内に被弾し、HP5未満または直前の被弾がHP以上）は、`moveAway` が失敗したら、botのいるマスか近傍の地形が変わるまで同じ退避を再実行しない。瀕死の間は被弾がほぼ毎秒続くので、被弾を再試行の条件にすると、その場で即座に失敗する退避がmode更新ごとに再発火した（2026-11-28のmindcraft-qa seeded-glassで60秒に18〜28回）。敵に押し出されてマスが変われば再試行し、成功した退避は条件なしに続ける。
 

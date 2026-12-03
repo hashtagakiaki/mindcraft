@@ -135,6 +135,22 @@ async function main() {
       await until(() => scriptAgent.coder.code_template && scriptAgent.coder.code_lint_template)
       assert.equal(await scriptRuntime.run('operator', () => true, 'script-fixture'), true)
       assert.equal(routed.pop(), 'Scripted fixture complete')
+      const waitingAgent = makeAgent('ScriptWaitsForWater')
+      const waterGate = deferred()
+      const waterAction = waitingAgent.actions.runAction('mode:self_preservation', async () => waterGate.promise,
+        { timeout: 0, reflex: true })
+      await until(() => waitingAgent.actions.selfPreservationActive())
+      const waitingRuntime = new CodexRuntime(waitingAgent)
+      waitingAgent.codexRuntime = waitingRuntime
+      const waitingRun = waitingRuntime.run('operator', () => true, 'script-waits-for-water')
+      await until(() => waitingRuntime.active)
+      await delay(30)
+      assert.equal(waitingAgent.actions.currentActionLabel, 'mode:self_preservation', 'script waits before its first operation')
+      assert.equal(waitingAgent.actions.getCancellationContext().signal.aborted, false)
+      waterGate.resolve()
+      assert.equal((await waterAction).success, true)
+      assert.equal(await waitingRun, true)
+      assert.equal(routed.pop(), 'Scripted fixture complete')
       rows.length = 0
     } finally {
       for (const key of Object.keys(settings)) delete settings[key]
@@ -1097,6 +1113,43 @@ Agent.prototype.start = async function() {
       'a quickly settled prior action does not turn ordinary replacement into rejection')
     assert.equal((await cooperativeOldAction).success, true)
     assert.equal(cooperativeCleanKills, 0, 'normal cooperative replacement does not restart the agent')
+
+    // A new operator task is accepted promptly, but its action waits for an
+    // already-running self-preservation reflex instead of cancelling egress.
+    const waterAgent = makeAgent('WaterReflexAdmission')
+    const waterGate = deferred(), waterOrder = []
+    waterAgent.codexRuntime = { active: false, async cancel() {}, async run() {
+      this.active = true
+      const result = await waterAgent.actions.runAction('action:codex-code', async () => waterOrder.push('task'), { timeout: 0 })
+      this.active = false
+      return result.success
+    } }
+    const waterEscape = waterAgent.actions.runAction('mode:self_preservation', async () => {
+      await waterGate.promise
+      waterOrder.push('escape')
+    }, { timeout: 0, reflex: true })
+    await until(() => waterAgent.actions.currentActionLabel === 'mode:self_preservation')
+    const waterContext = waterAgent.actions.getCancellationContext()
+    let waterAck
+    const waterTask = waterAgent.handleMessage('operator', 'go after the escape', null,
+      { taskId: 'water-reflex-task', onAccepted: value => { waterAck = value } })
+    await until(() => waterAck)
+    assert.deepEqual(waterAck, { accepted: true, taskId: 'water-reflex-task' })
+    assert.equal(waterContext.signal.aborted, false)
+    assert.deepEqual(waterOrder, [])
+    waterGate.resolve()
+    assert.equal((await waterEscape).success, true)
+    assert.equal(await waterTask, true)
+    assert.deepEqual(waterOrder, ['escape', 'task'])
+
+    const retreatAgent = makeAgent('RetreatAdmission')
+    retreatAgent.codexRuntime = { active: false, async cancel() {}, async run() { return true } }
+    const retreat = retreatAgent.actions.runAction('mode:cowardice', async () => {
+      await new Promise(resolve => retreatAgent.actions.getCancellationContext().signal.addEventListener('abort', resolve))
+    }, { timeout: 0, reflex: true })
+    await until(() => retreatAgent.actions.currentActionLabel === 'mode:cowardice')
+    assert.equal(await retreatAgent.handleMessage('operator', 'replace retreat', null, { taskId: 'retreat-task' }), true)
+    assert.equal((await retreat).reason, 'superseded', 'operator still replaces cowardice')
 
     const saveFailureAgent = makeAgent('SaveFailure')
     await until(() => saveFailureAgent.coder.code_template && saveFailureAgent.coder.code_lint_template)

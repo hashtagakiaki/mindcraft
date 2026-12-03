@@ -245,9 +245,8 @@ export class ActionManager {
     async _executeAction(actionLabel, actionFn, timeout = 10, intentEpoch = this.intentEpoch, recoveryAdmissionId = null, options = {}) {
         let releaseTransition;
         // A non-mode action waits for a running reflex (an interrupting danger
-        // mode) to settle instead of superseding it. Superseding immediately
-        // cancelled retreats and fights mid-encounter. Stops and new operator
-        // intents still go through stop() and the epoch checks below.
+        // mode) to settle instead of superseding it. Stops and intent epoch
+        // checks still invalidate waiting actions.
         for (;;) {
             await this._awaitReflex(actionLabel);
             const previousTransition = this.transition;
@@ -400,15 +399,26 @@ export class ActionManager {
         return !!action?.reflex && !action.reason && !String(actionLabel).startsWith('mode:');
     }
 
-    async _awaitReflex(actionLabel) {
+    selfPreservationActive() {
+        const action = this.currentAction;
+        return !!action?.reflex && !action.reason && action.label === 'mode:self_preservation';
+    }
+
+    async _awaitReflex(actionLabel, signal = null) {
         let recorded = false;
-        while (this._reflexHolds(actionLabel)) {
+        while (this._reflexHolds(actionLabel) && !signal?.aborted) {
             const action = this.currentAction;
             if (!recorded) {
                 recorded = true;
                 try { this.agent.bot?._mindcraftDiagnosticRecord?.('action_waiting_for_reflex', { actionLabel, reflexActionId: action.id, reflexActionLabel: action.label }); } catch {}
             }
-            await action.settled.promise;
+            if (!signal) await action.settled.promise;
+            else await new Promise(resolve => {
+                const done = () => { signal.removeEventListener('abort', done); resolve(); };
+                signal.addEventListener('abort', done, { once: true });
+                action.settled.promise.then(done);
+                if (signal.aborted) done();
+            });
         }
     }
 
