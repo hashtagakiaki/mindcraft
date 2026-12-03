@@ -472,9 +472,9 @@ function inject (bot) {
         result.path.length = firstEdit
       }
     }
+    search.status = result.status
     bot.emit('path_update', result)
     if (search?.generation !== generation) return
-    search.status = result.status
     path = result.status === 'partial' && stateMovements.waitForFullPath ? [] : result.path
   }
 

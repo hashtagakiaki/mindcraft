@@ -615,7 +615,7 @@ function testBudgetOutWithholdsEdits () {
 function testStaleResultsAreDiscarded () {
   const { goals, Movements } = pathfinderFork()
   {
-    const { bot, updates } = searchBot(detourWorld(), new Vec3(-2.5, 64, 0.5))
+    const { bot, updates, generations } = searchBot(detourWorld(), new Vec3(-2.5, 64, 0.5))
     bot.pathfinder.thinkTimeout = 50
     bot.on('path_update', result => { if (result.status === 'timeout') bot.pathfinder.setGoal(null) })
     bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0), true)
@@ -623,6 +623,8 @@ function testStaleResultsAreDiscarded () {
     assert.equal(updates.at(-1).status, 'timeout')
     assert.ok(updates.at(-1).end, 'the reported result had a walkable prefix')
     assert.equal(bot.pathfinder.isMoving(), false, 'the result of the ended generation is not executed')
+    assert.equal(generations.at(-1).event, 'discarded')
+    assert.equal(generations.at(-1).status, 'timeout', 'the discard reports the result the listener ended it on')
   }
   {
     const { bot, updates, generations } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
