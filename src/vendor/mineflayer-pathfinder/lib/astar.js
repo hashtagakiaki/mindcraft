@@ -50,6 +50,9 @@ class AStar {
     this.bestNode = startNode
 
     this.maxCost = searchRadius < 0 ? -1 : startNode.h + searchRadius
+    // autonomy fork: set once the cost cap drops a neighbor. An exhausted search
+    // that was capped has not shown that no route exists.
+    this.costCapped = false
     this.visitedChunks = new Set()
   }
 
@@ -61,6 +64,7 @@ class AStar {
       visitedNodes: this.closedDataSet.size,
       generatedNodes: this.closedDataSet.size + this.openHeap.size(),
       path: reconstructPath(node),
+      costCapped: this.costCapped,
       context: this
     }
   }
@@ -93,7 +97,10 @@ class AStar {
         let update = false
 
         const heuristic = this.goal.heuristic(neighborData)
-        if (this.maxCost > 0 && gFromThisNode + heuristic > this.maxCost) continue
+        if (this.maxCost > 0 && gFromThisNode + heuristic > this.maxCost) {
+          this.costCapped = true
+          continue
+        }
 
         if (neighborNode === undefined) {
           // add neighbor to the open set

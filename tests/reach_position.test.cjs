@@ -1185,7 +1185,10 @@ async function main() {
       let worldPhysicsTicks = 0
       pathfinder.pathfinder(gatedPathfinderBot)
       navigationEditGatePlugin(gatedPathfinderBot)
-      gatedPathfinderBot.pathfinder.getPathTo = () => { pathfinderPhysicsTicks++; return { status: 'noPath', path: [] } }
+      gatedPathfinderBot.pathfinder.getPathFromTo = function* () {
+        pathfinderPhysicsTicks++
+        yield { result: { status: 'noPath', path: [] }, astarContext: { visitedChunks: new Set() } }
+      }
       gatedPathfinderBot.pathfinder.setGoal(new pathfinder.goals.GoalBlock(9, 64, 0))
       gatedPathfinderBot.on('physicsTick', () => worldPhysicsTicks++)
       const gateSupport = gatedPathfinderBot.blockAt(new Vec3(0, 63, 0))

@@ -3326,23 +3326,36 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                 if (positionRoute.arrived()) return true;
                 if (segment >= REACH_POSITION_MAX_SEGMENTS) throw navigationFailure('search_limit', 'Navigation exceeded its route-segment budget.');
                 bot.pathfinder.setMovements(movements);
-                const path = reachPositionPath(bot, movements, goal);
-                const end = path.path?.at(-1);
+                const path = reachPositionPath(bot, movements, goal, { searchRadius: pathSearchCostCap(movements, REACH_POSITION_SEARCH_RADIUS) });
+                // Only a completed search may edit, so an unfinished search offers only its walking
+                // prefix as a checkpoint (pathfinder fork).
+                const firstEdit = path.path?.findIndex(node => node.toBreak?.length || node.toPlace?.length) ?? -1;
+                const end = (firstEdit < 0 ? path.path : path.path.slice(0, firstEdit))?.at(-1);
                 const start = bot.entity.position.floored();
                 const search = { phase: 'search', segment, status: path.status, start,
-                    endpoint: end && { x: end.x, y: end.y, z: end.z }, pathNodeCount: path.path?.length ?? 0 };
+                    endpoint: end && { x: end.x, y: end.y, z: end.z }, pathNodeCount: path.path?.length ?? 0,
+                    searchMs: path.time ?? null, visitedNodes: path.visitedNodes ?? null };
                 positionRoute.onSearch(search);
                 log(bot, `[reachPosition-route] ${JSON.stringify({ ...search, searchStatus: path.status })}`);
-                if (path.status !== 'success') {
-                    if (!end || start.distanceTo(end) < 0.5) {
-                        if (reachPositionHasUnknownNeighbor(bot, bot.entity.position)) {
-                            const loaded = await waitForReachPositionChunk(bot, owner, REACH_POSITION_CHUNK_WAIT_MS);
-                            active();
-                            if (loaded) continue;
-                        }
-                        const targetBlocker = positionRoute.interaction ? null : reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig);
-                        const code = hasUnconfirmedNavigationCell(bot, unconfirmed) ? 'no_progress' : targetBlocker?.code ??
-                            (['partial', 'timeout'].includes(path.status) ? 'search_limit' : 'route_not_found');
+                // A search that ran out of budget while its target is loaded is not walked to its best
+                // node: the route's own search generation continues it and walks only the unedited
+                // prefix until the search completes. Walking there and searching again met the obstacle
+                // head-on; beside the wall, digging through cost less than the detour that was cheaper
+                // from the start (movement bench stone-wall-detour).
+                const budgetOut = ['partial', 'timeout'].includes(path.status);
+                const moves = !!end && start.distanceTo(end) >= 0.5;
+                if (path.status !== 'success' && !moves) {
+                    if (reachPositionHasUnknownNeighbor(bot, bot.entity.position)) {
+                        const loaded = await waitForReachPositionChunk(bot, owner, REACH_POSITION_CHUNK_WAIT_MS);
+                        active();
+                        if (loaded) continue;
+                    }
+                    const targetBlocker = positionRoute.interaction ? null : reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig);
+                    const unconfirmedBlocks = hasUnconfirmedNavigationCell(bot, unconfirmed);
+                    if (!budgetOut || targetBlocker || unconfirmedBlocks) {
+                        // An exhausted search proves no route only when no cost cap cut it short.
+                        const code = unconfirmedBlocks ? 'no_progress' : targetBlocker?.code ??
+                            (path.costCapped ? 'search_limit' : 'route_not_found');
                         // An allowed scaffold with none in inventory is a cause the caller can fix by gathering.
                         // movements lists only carried scaffolds, so read the allowed names from the policy.
                         const editPolicy = navigationPolicy();
@@ -3356,6 +3369,10 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                             { ...search, phase: targetBlocker ? 'target' : 'search', targetBlocker,
                                 scaffold: { allowed: scaffoldNames, inInventory: scaffoldCount } });
                     }
+                } else if (path.status === 'noPath' || budgetOut && !positionRoute.interaction
+                    && reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig)?.code === 'target_unloaded') {
+                    // The loaded terrain holds no route, or no search completes before the target's terrain
+                    // loads: walk toward the closest node, where more may load.
                     const node = typeof end.hash === 'string' ? end.hash.split(',').map(Number) : [];
                     if (node.length !== 3 || !node.every(Number.isSafeInteger)) {
                         throw navigationFailure('runtime_error', 'Pathfinder checkpoint is missing its original A* coordinates.', search);
@@ -3444,6 +3461,14 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
     bot.pathfinder.setMovements(final_movements);
     const owner = operationContext();
     const cancellation = owner?.cancellation;
+    // Bot event listeners run outside the owned async context, so route records carry the scope captured here.
+    const call = operationCallContext();
+    const record = (type, detail) => {
+        const event = { taskId: owner?.taskId ?? null, actionId: owner?.actionId ?? null,
+            callId: call?.id ?? null, parentCallId: call?.parentCallId ?? null, ...detail };
+        if (owner?.taskRecord) return owner.taskRecord(type, event);
+        return bot._mindcraftDiagnosticRecord?.(type, event);
+    };
     // stop() waits for the next path node. A bot stuck before that node must
     // cancel the owned goal instead, which also settles the real goto promise.
     let navigationObserver;
@@ -3473,6 +3498,7 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
     let clearOwnedGoalOnFailure = false;
     let lastPathUpdate = null;
     let lastPathRecordAt = 0;
+    let lastRecordedStatus = null;
     const seenRouteSegments = new Set();
     // A route edit renews the stall clock only at a block not edited before in
     // this call; pathfinder can place and dig the same block indefinitely.
@@ -3509,27 +3535,33 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
                     ? { x: node.x, y: node.y, z: node.z } : null;
             })() : null,
             pathNodeCount: Array.isArray(result.path) ? result.path.length : null,
+            generation: result.generation ?? null, withheldNodes: result.withheldNodes ?? 0,
         } : { status: null, endpoint: null, pathNodeCount: null };
         activeRouteNodes = Array.isArray(result?.path)
             ? result.path.filter(node => [node?.x, node?.y, node?.z].every(Number.isFinite))
                 .map(node => ({ x: node.x, y: node.y, z: node.z }))
             : [];
         const now = Date.now();
-        if (now - lastPathRecordAt >= 250) {
+        if (now - lastPathRecordAt >= 250 || lastPathUpdate.status !== lastRecordedStatus) {
             lastPathRecordAt = now;
-            recordNavigationDiagnostic(bot, 'navigation_path_update', { routeId: navigationRouteId,
-                status: lastPathUpdate.status, endpoint: lastPathUpdate.endpoint,
+            lastRecordedStatus = lastPathUpdate.status;
+            record('navigation_path_update', { routeId: navigationRouteId,
+                status: lastPathUpdate.status, generation: lastPathUpdate.generation, endpoint: lastPathUpdate.endpoint,
                 visitedNodes: lastPathUpdate.visitedNodes, searchMs: lastPathUpdate.searchMs,
-                pathNodeCount: activeRouteNodes.length, routeNodes: activeRouteNodes.slice(0, 32),
-                omittedNodeCount: Math.max(0, activeRouteNodes.length - 32) });
+                pathNodeCount: activeRouteNodes.length, withheldNodes: lastPathUpdate.withheldNodes,
+                routeNodes: activeRouteNodes.slice(0, 32), omittedNodeCount: Math.max(0, activeRouteNodes.length - 32) });
         }
     };
     const onPathReset = reason => {
-        recordNavigationDiagnostic(bot, 'navigation_path_reset', { routeId: navigationRouteId,
+        record('navigation_path_reset', { routeId: navigationRouteId,
             reason: reason ?? 'unknown', previousNodeCount: activeRouteNodes.length });
         activeRouteNodes = [];
         livePath = [];
     };
+    const onSearchStarted = ({ generation, reason, start }) => record('navigation_search_started',
+        { routeId: navigationRouteId, generation, reason, start });
+    const onSearchDiscarded = ({ generation, reason, status }) => record('navigation_search_discarded',
+        { routeId: navigationRouteId, generation, reason, status });
     // A segment starts when the next node changes (or after work ends) and is
     // predicted from the current state. Overrunning prediction plus grace
     // replans the same goal once; it never fails navigation by itself.
@@ -3586,19 +3618,20 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         let lastStallTickAt = lastProgressAt;
         bot.on?.('path_update', onPathUpdate);
         bot.on?.('path_reset', onPathReset);
+        bot.on?.('path_search_started', onSearchStarted);
+        bot.on?.('path_search_discarded', onSearchDiscarded);
         if (goal.observedEscape) bot.on?.('physicsTick', onEscapeTick);
         else if (bot.navigationPrediction) bot.on?.('physicsTick', onPredictionTick);
-        const call = operationCallContext();
-        const record = (type, detail) => {
-            const event = { taskId: owner?.taskId ?? null, actionId: owner?.actionId ?? null,
-                callId: call?.id ?? null, parentCallId: call?.parentCallId ?? null, ...detail };
-            if (owner?.taskRecord) return owner.taskRecord(type, event);
-            return bot._mindcraftDiagnosticRecord?.(type, event);
-        };
         // Bot event listeners run outside the owned async context; the interval
         // below reports a completed dig or server-confirmed route placement as progress.
         let digProgressPending = false;
-        navigationObserver = observeNavigation(bot, record, navigationRouteId, { onPlacementResolved: position => { if (firstEditAt(position)) digProgressPending = true; } });
+        const editConfirmed = (kind, position) => {
+            const first = firstEditAt(position);
+            if (first) digProgressPending = true;
+            record('navigation_edit_confirmed', { routeId: navigationRouteId, kind, first,
+                position: position && { x: position.x, y: position.y, z: position.z } });
+        };
+        navigationObserver = observeNavigation(bot, record, navigationRouteId, { onPlacementResolved: position => editConfirmed('place', position) });
         setActionPhase(cancellation, 'navigation');
         // Emergency reachPosition already owns and confirms its edits. A second
         // segment would reapply the normal policy and enqueue placement twice.
@@ -3613,7 +3646,7 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         let attemptStartedAt = Date.now();
         const onDigCompleted = block => {
             digCompletedSinceStart = true;
-            if (firstEditAt(block?.position)) digProgressPending = true;
+            editConfirmed('dig', block?.position);
         };
         bot.on?.('diggingCompleted', onDigCompleted);
         removeDigListener = () => bot.removeListener?.('diggingCompleted', onDigCompleted);
@@ -3649,9 +3682,11 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
             // Pending edits pause the stall clock instead of restarting it. Once an edit repeats a
             // cell, they stop pausing it: a place/dig loop on one cell keeps an edit pending almost
             // all the time (qa obstacle-recovery, 2026-11-21: 46 edits on two cells for 68 s).
+            // A search still in progress pauses it too: its edits wait for the search to complete
+            // (pathfinder fork), and the search's own think timeout bounds the wait.
             const tickAt = Date.now();
             if (!repeatedEditSinceProgress && (navigationScaffoldPlacementPending(bot)
-                || miningDeadline != null && tickAt <= miningDeadline))
+                || miningDeadline != null && tickAt <= miningDeadline || bot.pathfinder.isSearching?.()))
                 lastProgressAt = Math.min(tickAt, lastProgressAt + tickAt - lastStallTickAt);
             lastStallTickAt = tickAt;
             if (digProgressPending) {
@@ -3767,6 +3802,8 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         if (timeoutHandle) clearInterval(timeoutHandle);
         bot.removeListener?.('path_update', onPathUpdate);
         bot.removeListener?.('path_reset', onPathReset);
+        bot.removeListener?.('path_search_started', onSearchStarted);
+        bot.removeListener?.('path_search_discarded', onSearchDiscarded);
         bot.removeListener?.('physicsTick', onPredictionTick);
         bot.removeListener?.('physicsTick', onEscapeTick);
         setActionPhase(cancellation, previousActionPhase);
@@ -4101,11 +4138,13 @@ function configurePositionRoute(bot, movements, { allowDig, allowScaffold, scaff
 function reachPositionGoal(target, tolerance, arrivalMode = 'distance') {
     if (arrivalMode === 'block') {
         const targetBlock = { x: Math.floor(target.x), y: Math.floor(target.y), z: Math.floor(target.z) };
-        const goal = new pf.goals.Goal();
+        // GoalBlock's heuristic counts a diagonal step as sqrt 2, its route cost. The former
+        // |dx|+|dy|+|dz| counted it as 2, so a completed search could return a dearer route that
+        // runs straight at the target: it dug through bare-hand stone beside a cheaper walking
+        // detour (movement bench stone-wall-detour: 54.0 against 53.6).
+        const goal = new pf.goals.GoalBlock(targetBlock.x, targetBlock.y, targetBlock.z);
         goal.isEnd = node => Math.floor(node.x) === targetBlock.x
             && Math.floor(node.y) === targetBlock.y && Math.floor(node.z) === targetBlock.z;
-        goal.heuristic = node => Math.abs(Math.floor(node.x) - targetBlock.x)
-            + Math.abs(Math.floor(node.y) - targetBlock.y) + Math.abs(Math.floor(node.z) - targetBlock.z);
         return goal;
     }
     // Pathfinder goals use block centers, while arrival is measured from the
@@ -4178,11 +4217,10 @@ function reachPositionPath(bot, movements, goal, {
     timeout = REACH_POSITION_SEARCH_TIMEOUT_MS,
     tickTimeout = REACH_POSITION_SEARCH_TICK_MS,
     steps = REACH_POSITION_SEARCH_STEPS,
-} = {}) {
+    searchRadius,
+}) {
     if (typeof bot.pathfinder.getPathFromTo !== 'function') return { status: 'unavailable', path: [] };
-    const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, {
-        timeout, tickTimeout, searchRadius: pathSearchCostCap(movements, REACH_POSITION_SEARCH_RADIUS),
-    });
+    const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout, tickTimeout, searchRadius });
     let result = { status: 'unavailable', path: [] };
     for (let step = 0; step < steps; step++) {
         const next = generator.next();

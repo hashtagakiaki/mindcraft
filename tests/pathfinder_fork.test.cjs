@@ -490,6 +490,202 @@ function testDiagonalNeedsBothSides () {
     'a diggable side is not dug for the corner; straight moves reach the cell')
 }
 
+// A fork pathfinder on a stone floor at y=63 whose blocks come from `names` ('x,y,z' -> block name).
+// The bot never moves; the fake clock below lets each tick expand a handful of A* nodes.
+function searchBot (names, start, { dirt = 0 } = {}) {
+  const { pathfinder, Movements } = pathfinderFork()
+  const registry = req('prismarine-registry')('1.21.1')
+  const Block = req('prismarine-block')(registry)
+  const { Physics } = req('prismarine-physics')
+  const blockAt = position => {
+    const p = position.floored()
+    const name = names.get(`${p.x},${p.y},${p.z}`) ?? (p.y <= 63 ? 'stone' : 'air')
+    const block = Block.fromStateId(registry.blocksByName[name].defaultState, 0)
+    block.position = p
+    return block
+  }
+  const digs = []
+  const bot = Object.assign(new EventEmitter(), {
+    registry, version: '1.21.1', game: { minY: -64, height: 384, dimension: 'overworld', gameMode: 'survival' },
+    entity: {
+      position: start.clone(), velocity: new Vec3(0, 0, 0), onGround: true, isInWater: false, isInLava: false,
+      isInWeb: false, yaw: 0, pitch: 0, effects: {}, attributes: {}, height: 1.8, eyeHeight: 1.62
+    },
+    jumpTicks: 0, jumpQueued: false, fireworkRocketDuration: 0, entities: {},
+    inventory: { items: () => dirt ? [{ type: registry.itemsByName.dirt.id, name: 'dirt', count: dirt }] : [], slots: [] },
+    heldItem: null, supportFeature: () => false, controlState: {}, look: async () => {}, lookAt: async () => {}, blockAt,
+    equip: async () => {}, dig: async block => { digs.push(block.position) }, placeBlock: async () => {},
+    setControlState (name, value) { this.controlState[name] = value }, clearControlStates () { this.controlState = {} },
+    getControlState (name) { return Boolean(this.controlState[name]) }
+  })
+  bot.physics = Physics(registry, { getBlock: blockAt })
+  pathfinder(bot)
+  bot.pathfinder.setMovements(Object.assign(new Movements(bot), { allowParkour: false, canDig: true, maxDropDown: 4,
+    scafoldingBlocks: dirt ? [registry.itemsByName.dirt.id] : [] }))
+  bot.pathfinder.thinkTimeout = 1e9
+  bot.pathfinder.tickTimeout = 0.2
+  const updates = []
+  const generations = []
+  bot.on('path_update', result => updates.push({ status: result.status, generation: result.generation,
+    withheldNodes: result.withheldNodes ?? 0, edits: result.path.filter(node => node.toBreak.length || node.toPlace.length).length,
+    end: result.path.at(-1) && { x: Math.floor(result.path.at(-1).x), z: Math.floor(result.path.at(-1).z) } }))
+  bot.on('path_search_started', event => generations.push({ event: 'started', ...event }))
+  bot.on('path_search_discarded', event => generations.push({ event: 'discarded', ...event }))
+  return { bot, digs, updates, generations }
+}
+
+// Runs `ticks` physics ticks of 50 ms on a clock where each performance.now() call costs 0.01 ms.
+function tickWithClock (bot, ticks, each = () => {}) {
+  const { performance } = require('node:perf_hooks')
+  const realNow = performance.now
+  let clock = realNow.call(performance)
+  performance.now = () => (clock += 0.01)
+  try {
+    for (let tick = 0; tick < ticks; tick++) {
+      clock += 50
+      bot.emit('physicsTick')
+      if (each(tick) === false) break
+    }
+  } finally {
+    performance.now = realNow
+  }
+}
+
+// A bedrock-floored field from x=-4..10, z=-9..15 split by a stone wall at x=3 (y 64-66) that is open
+// only at z=13..14; the walls around it are bedrock.
+function detourWorld () {
+  const names = new Map()
+  for (let x = -5; x <= 11; x++) for (let z = -10; z <= 16; z++) {
+    names.set(`${x},63,${z}`, 'bedrock')
+    const edge = x === -5 || x === 11 || z === -10 || z === 16
+    for (let y = 64; y <= 66; y++) if (edge || x === 3 && z <= 12) names.set(`${x},${y},${z}`, edge ? 'bedrock' : 'stone')
+  }
+  return names
+}
+
+// movement bench (2026-12-02): partial searches dug bare-hand stone beside a walkable detour.
+// Only a completed search edits; until then the bot walks the part before the first edit.
+function testPartialSearchWithholdsEdits () {
+  const { goals } = pathfinderFork()
+  // From beside the wall the best partial route digs through it at once, so nothing is walkable.
+  const { bot, digs, updates, generations } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
+  bot.pathfinder.tickTimeout = 0.05
+  const resets = []
+  bot.on('path_reset', reason => resets.push(reason))
+  bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
+  // Until the search finds the opening, its best route digs from the first step: the bot waits.
+  let waitedWhileSearching = 0
+  tickWithClock(bot, 600, () => {
+    if (bot.pathfinder.isSearching() && !bot.pathfinder.isMoving()) waitedWhileSearching++
+    if (updates.at(-1)?.status === 'success') return false
+  })
+  bot.pathfinder.setGoal(null)
+  const partial = updates.filter(update => update.status === 'partial')
+  assert.ok(waitedWhileSearching > 70, `the bot waited longer than the 3.5 s stuck timeout: ${waitedWhileSearching} ticks`)
+  assert.ok(partial.some(update => update.withheldNodes > 0), 'a partial best route through the wall was withheld')
+  assert.ok(partial.every(update => update.edits === 0), 'no partial route reaches the pathfinder with an edit node')
+  assert.equal(updates.at(-1).status, 'success')
+  assert.equal(updates.at(-1).edits, 0, 'the completed search walks around the wall')
+  assert.deepEqual(digs, [], 'no block was dug')
+  assert.ok(!resets.includes('stuck'), 'waiting for the search is not stuck')
+  assert.deepEqual(generations.map(({ event, generation, reason }) => [event, generation, reason]),
+    [['started', 1, 'goal_updated'], ['discarded', 1, 'goal_updated']], 'one generation from start to cancellation')
+  assert.ok(updates.every(update => update.generation === 1))
+}
+
+// A search that runs out of its think time ends the generation; its best route is walked only up to
+// the first edit (no goto here: a dynamic goal keeps the result), and no block is dug.
+function testBudgetOutWithholdsEdits () {
+  const { goals } = pathfinderFork()
+  const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
+  bot.pathfinder.thinkTimeout = 50
+  bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0), true)
+  tickWithClock(bot, 40)
+  const last = updates.at(-1)
+  assert.equal(last.status, 'timeout', JSON.stringify(updates.slice(-3)))
+  assert.ok(last.withheldNodes > 0 && last.edits === 0, JSON.stringify(last))
+  assert.equal(bot.pathfinder.isSearching(), false, 'a timed-out generation is not searching')
+  assert.deepEqual(digs, [], 'the budget-out route digs nothing')
+  bot.pathfinder.setGoal(null)
+}
+
+// A listener that ends the generation while its result is being reported (goto clears its goal on a
+// failed search) leaves that result uninstalled; upstream still executed it with no goal set.
+// The public getPathTo searches on its own and does not take over the running generation.
+function testStaleResultsAreDiscarded () {
+  const { goals, Movements } = pathfinderFork()
+  {
+    const { bot, updates } = searchBot(detourWorld(), new Vec3(-2.5, 64, 0.5))
+    bot.pathfinder.thinkTimeout = 50
+    bot.on('path_update', result => { if (result.status === 'timeout') bot.pathfinder.setGoal(null) })
+    bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0), true)
+    tickWithClock(bot, 40)
+    assert.equal(updates.at(-1).status, 'timeout')
+    assert.ok(updates.at(-1).end, 'the reported result had a walkable prefix')
+    assert.equal(bot.pathfinder.isMoving(), false, 'the result of the ended generation is not executed')
+  }
+  {
+    const { bot, updates, generations } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
+    bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
+    tickWithClock(bot, 3)
+    assert.equal(bot.pathfinder.isSearching(), true)
+    const other = bot.pathfinder.getPathTo(Object.assign(new Movements(bot), { canDig: false }), new goals.GoalBlock(-2, 64, -6))
+    assert.ok(other.status, 'getPathTo returns its own result')
+    tickWithClock(bot, 120, () => updates.at(-1)?.status !== 'success')
+    assert.equal(updates.at(-1).status, 'success')
+    assert.deepEqual(updates.at(-1).end, { x: 6, z: 0 }, 'the running generation still searches for its own goal')
+    assert.ok(updates.every(update => update.generation === 1))
+    assert.equal(generations.filter(event => event.event === 'started').length, 1)
+    bot.pathfinder.setGoal(null)
+  }
+}
+
+// A block update next to the route discards the generation and starts the next one with that reason.
+// An unconfirmed scaffold target does the same, and the next generation treats the cell as unknown.
+function testGenerationsEndOnChangeAndUnconfirmedScaffold () {
+  const { goals } = pathfinderFork()
+  const registry = req('prismarine-registry')('1.21.1')
+  const Block = req('prismarine-block')(registry)
+  {
+    const { bot, generations } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
+    tickWithClock(bot, 1)
+    const old = Block.fromStateId(registry.blocksByName.air.defaultState, 0)
+    old.position = new Vec3(2, 64, 0)
+    const now = Block.fromStateId(registry.blocksByName.stone.defaultState, 0)
+    now.position = old.position
+    bot.emit('blockUpdate', old, now)
+    tickWithClock(bot, 1)
+    bot.pathfinder.setGoal(null)
+    assert.deepEqual(generations.map(({ event, generation, reason }) => [event, generation, reason]), [
+      ['started', 1, 'goal_updated'], ['discarded', 1, 'block_updated'], ['started', 2, 'block_updated'], ['discarded', 2, 'goal_updated']])
+  }
+  {
+    // A one-wide, two-high corridor at z=0 with a floor gap at x=2..3; the only route bridges it with dirt.
+    const names = new Map()
+    for (let x = -1; x <= 7; x++) for (const z of [-1, 1]) for (let y = 64; y <= 65; y++) names.set(`${x},${y},${z}`, 'bedrock')
+    for (let x = -1; x <= 7; x++) names.set(`${x},66,0`, 'bedrock')
+    for (let x = -1; x <= 7; x++) for (const z of [-1, 0, 1]) names.set(`${x},63,${z}`, 'bedrock')
+    for (const x of [-1, 7]) names.set(`${x},64,0`, 'bedrock')
+    for (const x of [2, 3]) for (let y = 40; y <= 63; y++) names.set(`${x},${y},0`, 'air')
+    const { bot, generations, updates } = searchBot(names, new Vec3(1.5, 64, 0.5), { dirt: 8 })
+    const unconfirmed = new Set()
+    bot.pathfinder.navigationUnconfirmedAt = p => unconfirmed.has(`${p.x},${p.y},${p.z}`)
+    bot.pathfinder.setGoal(new goals.GoalBlock(5, 64, 0))
+    tickWithClock(bot, 1)
+    assert.equal(updates.at(-1).status, 'success')
+    assert.ok(updates.at(-1).edits > 0, 'the completed route bridges the gap')
+    unconfirmed.add('2,63,0')
+    tickWithClock(bot, 3)
+    assert.deepEqual(generations.slice(0, 3).map(({ event, generation, reason }) => [event, generation, reason]), [
+      ['started', 1, 'goal_updated'], ['discarded', 1, 'unconfirmed_scaffold_target'], ['started', 2, 'unconfirmed_scaffold_target']])
+    assert.notEqual(updates.at(-1).status, 'success', 'the next generation does not build on the unconfirmed cell')
+    bot.pathfinder.setGoal(null)
+    assert.deepEqual(generations.at(-1), { event: 'discarded', generation: 2, reason: 'goal_updated', status: updates.at(-1).status },
+      'cancelling ends the re-search')
+  }
+}
+
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
@@ -497,6 +693,10 @@ async function main () {
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
+  testPartialSearchWithholdsEdits()
+  testBudgetOutWithholdsEdits()
+  testStaleResultsAreDiscarded()
+  testGenerationsEndOnChangeAndUnconfirmedScaffold()
   await testLongSearchCountsTrimmedNodes()
   await testGotoContract()
   await testProtectedAreasForbidRouteEdits()

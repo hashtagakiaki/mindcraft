@@ -21,8 +21,14 @@ function inject (bot) {
   const vineId = bot.registry.blocksByName.vine.id
   let stateMovements = new Movements(bot)
   let stateGoal = null
-  let astarContext = null
-  let astartTimedout = false
+  // autonomy fork: one A* run is one search generation. It continues across
+  // ticks while partial and ends when resetPath discards it (goal, movements,
+  // nearby block or chunk change, a route edit, stop, stuck). Upstream kept the
+  // context in a variable that the public getPathTo also overwrote, so a
+  // reachability check during navigation continued its own search as the route.
+  let search = null // { generation, context, status }
+  let searchGeneration = 0
+  let searchReason = 'goal_updated'
   let dynamicGoal = false
   let path = []
   let pathUpdated = false
@@ -78,9 +84,7 @@ function inject (bot) {
       movements.updateLavaAvoidance()
     }
     const generator = bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal, { timeout })
-    const { value: { result, astarContext: context } } = generator.next()
-    astarContext = context
-    return result
+    return generator.next().value.result
   }
 
   bot.pathfinder.getPathFromTo = function * (movements, startPos, goal, options = {}) {
@@ -141,6 +145,9 @@ function inject (bot) {
     pathGeneration++
     if (reason === 'goal_moved') routeEditGeneration++
     if (!stopPathing && path.length > 0) bot.emit('path_reset', reason)
+    if (search) bot.emit('path_search_discarded', { generation: search.generation, reason, status: search.status })
+    search = null
+    searchReason = reason
     path = []
     if (digging && !digStarted) digging = false
     if (digStarted) {
@@ -151,7 +158,6 @@ function inject (bot) {
     placing = false
     if (reason === 'goal_updated' || reason === 'movements_updated') awaitingPillarLanding = false
     pathUpdated = false
-    astarContext = null
     lockEquipItem.release()
     lockPlaceBlock.release()
     lockUseBlock.release()
@@ -177,6 +183,8 @@ function inject (bot) {
   bot.pathfinder.isMoving = () => path.length > 0
   bot.pathfinder.isMining = () => digging
   bot.pathfinder.isBuilding = () => placing
+  // autonomy fork: true while the current generation's search is still partial.
+  bot.pathfinder.isSearching = () => search?.status === 'partial'
 
   bot.pathfinder.goto = (goal) => {
     return gotoUtil(bot, goal)
@@ -433,17 +441,53 @@ function inject (bot) {
 
   bot.on('chunkColumnLoad', (chunk) => {
     // Reset only if the new chunk is adjacent to a visited chunk
-    if (astarContext) {
+    if (search) {
+      const visitedChunks = search.context.visitedChunks
       const cx = chunk.x >> 4
       const cz = chunk.z >> 4
-      if (astarContext.visitedChunks.has(`${cx - 1},${cz}`) ||
-          astarContext.visitedChunks.has(`${cx},${cz - 1}`) ||
-          astarContext.visitedChunks.has(`${cx + 1},${cz}`) ||
-          astarContext.visitedChunks.has(`${cx},${cz + 1}`)) {
+      if (visitedChunks.has(`${cx - 1},${cz}`) ||
+          visitedChunks.has(`${cx},${cz - 1}`) ||
+          visitedChunks.has(`${cx + 1},${cz}`) ||
+          visitedChunks.has(`${cx},${cz + 1}`)) {
         resetPath('chunk_loaded', false)
       }
     }
   })
+
+  // autonomy fork: only a completed search may edit the world. The best path of
+  // a partial, timed-out or exhausted search leads toward the goal through edits
+  // that the completed search may avoid; upstream dug them at once (movement
+  // bench, 2026-12-02: bare-hand stone beside a walkable detour). Such a result
+  // is cut before its first edit node, so the bot walks only that far while the
+  // search continues. The result is installed only if no listener ended this
+  // generation meanwhile (goto clears its goal on a failed search; upstream then
+  // still executed that result with no goal set).
+  function installSearchResult (result) {
+    const generation = search.generation
+    result.generation = generation
+    if (result.status !== 'success') {
+      const firstEdit = result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
+      if (firstEdit >= 0) {
+        result.withheldNodes = result.path.length - firstEdit
+        result.path.length = firstEdit
+      }
+    }
+    bot.emit('path_update', result)
+    if (search?.generation !== generation) return
+    search.status = result.status
+    path = result.status === 'partial' && stateMovements.waitForFullPath ? [] : result.path
+  }
+
+  function startSearch () {
+    if (stateMovements.updateLavaAvoidance) stateMovements.updateLavaAvoidance()
+    const { value: { result, astarContext: context } } =
+      bot.pathfinder.getPathFromTo(stateMovements, bot.entity.position, stateGoal).next()
+    search = { generation: ++searchGeneration, context, status: null }
+    const start = bot.entity.position
+    bot.emit('path_search_started', { generation: search.generation, reason: searchReason,
+      start: { x: start.x, y: start.y, z: start.z } })
+    installSearchResult(result)
+  }
 
   function monitorMovement () {
     if (bot.pathfinder.tickPaused()) return
@@ -475,14 +519,12 @@ function inject (bot) {
       }
     }
 
-    if (astarContext && astartTimedout) {
-      const results = astarContext.compute()
+    if (search?.status === 'partial') {
+      const results = search.context.compute()
       results.path = postProcessPath(results.path.map(node => Object.assign(new Move(), node, { toBreak: [...node.toBreak], toPlace: [...node.toPlace] })))
       pathFromPlayer(results.path)
-      bot.emit('path_update', results)
-      astartTimedout = results.status === 'partial'
       const target = path[0]
-      path = astartTimedout && stateMovements.waitForFullPath ? [] : results.path
+      installSearchResult(results)
       // autonomy fork: every partial result starts again at the search start,
       // and pathFromPlayer trims the nodes the bot has reached before the
       // centered arrival check below can see them. Upstream never counted that
@@ -506,11 +548,8 @@ function inject (bot) {
             fullStop()
           }
         } else if (!pathUpdated) {
-          const results = bot.pathfinder.getPathTo(stateMovements, stateGoal)
-          bot.emit('path_update', results)
-          astartTimedout = results.status === 'partial'
-          path = astartTimedout && stateMovements.waitForFullPath ? [] : results.path
           pathUpdated = true
+          startSearch()
         }
       }
     }
