@@ -568,7 +568,9 @@ class Movements {
   getLandingBlock (node, dir) {
     let blockLand = this.getBlock(node, dir.x, -2, dir.z)
     while (blockLand.position && blockLand.position.y > this.bot.game.minY) {
-      if (blockLand.liquid && blockLand.safe) return blockLand
+      if (blockLand.liquid && blockLand.safe) {
+        return this.infiniteLiquidDropdownDistance || node.y - blockLand.position.y <= this.maxDropDown ? blockLand : null
+      }
       if (blockLand.physical) {
         if (node.y - blockLand.position.y <= this.maxDropDown) return this.getBlock(blockLand.position, 0, 1, 0)
         return null
@@ -590,8 +592,6 @@ class Movements {
 
     const blockLand = this.getLandingBlock(node, dir)
     if (!blockLand) return
-    if (!this.infiniteLiquidDropdownDistance && ((node.y - blockLand.position.y) > this.maxDropDown)) return // Don't drop down into water
-
     cost += this.safeOrBreak(blockB, toBreak, node)
     if (!Number.isFinite(cost) || cost > this.maxMoveCost) return
     cost += this.safeOrBreak(blockC, toBreak, node)

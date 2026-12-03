@@ -842,6 +842,14 @@ async function main() {
       assert.ok(unloadedTarget.goals[0].isEnd(new Vec3(2, 64, 0)) && !unloadedTarget.goals[0].isEnd(new Vec3(3, 64, 0)),
         'toward an unloaded target the checkpoint is the last node before the first edit')
 
+      const missingScaffold = makeBot({ scaffoldInventory: {} })
+      missingScaffold.pathfinder.getPathFromTo = function* () { yield { result: { status: 'partial', path: [] } } }
+      missingScaffold.pathfinder.goto = async () => { throw Object.assign(new Error('No path to the goal'), { name: 'NoPath' }) }
+      const missingScaffoldResult = await reachPosition(missingScaffold, { position: { x: 6.5, y: 64, z: 0.5 } })
+      assert.equal(missingScaffoldResult.code, 'route_not_found')
+      assert.match(missingScaffoldResult.reason, /No scaffold blocks \(dirt\/cobblestone\) are in inventory/)
+      assert.deepEqual(missingScaffoldResult.diagnostics.lastSearch.scaffold, { allowed: ['dirt', 'cobblestone'], inInventory: 0 })
+
       // With no next move, an exhausted search is route_not_found only if the cost cap cut nothing.
       for (const [costCapped, code] of [[true, 'search_limit'], [false, 'route_not_found']]) {
         const bot = makeBot()

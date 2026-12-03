@@ -27,7 +27,7 @@ function inject (bot) {
   // nearby block or chunk change, a route edit, stop, stuck). Upstream kept the
   // context in a variable that the public getPathTo also overwrote, so a
   // reachability check during navigation continued its own search as the route.
-  let search = null // { generation, context, status, lastReached }
+  let search = null // { generation, context, start, status, lastReached }
   let searchGeneration = 0
   let searchReason = 'goal_updated'
   let dynamicGoal = false
@@ -467,14 +467,17 @@ function inject (bot) {
       }
     }
     if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []
-    if (result.status === 'timeout' && !stateMovements.waitForFullPath && search.lastReached) {
-      // Trimming retains the final node for the movement loop. A final node
-      // already reached during a partial result needs no second approach.
+    if (result.status === 'timeout' && !stateMovements.waitForFullPath) {
+      // A swim node can be within arrival tolerance at the search start:
+      // bobbing across a block boundary is not progress to restart on.
       const end = result.path[0]
-      if (result.path.length === 1 && end.centered && sameSpot(end, search.lastReached) && sameSpot(end, bot.entity.position)) {
+      if (result.path.length === 1 && end.centered && sameSpot(end, bot.entity.position) &&
+          (sameSpot(end, search.start) || (search.lastReached && sameSpot(end, search.lastReached)))) {
         result.path.pop()
       }
-      if (result.path.length === 0) result.restarting = true
+      if (result.path.length === 0 && search.lastReached && !sameSpot(search.lastReached, search.start)) {
+        result.restarting = true
+      }
     }
     search.status = result.status
     bot.emit('path_update', result)
@@ -492,8 +495,8 @@ function inject (bot) {
     if (stateMovements.updateLavaAvoidance) stateMovements.updateLavaAvoidance()
     const { value: { result, astarContext: context } } =
       bot.pathfinder.getPathFromTo(stateMovements, bot.entity.position, stateGoal).next()
-    search = { generation: ++searchGeneration, context, status: null, lastReached: null }
-    const start = bot.entity.position
+    const start = bot.entity.position.clone()
+    search = { generation: ++searchGeneration, context, start, status: null, lastReached: null }
     bot.emit('path_search_started', { generation: search.generation, reason: searchReason,
       start: { x: start.x, y: start.y, z: start.z } })
     installSearchResult(result)

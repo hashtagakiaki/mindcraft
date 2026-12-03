@@ -687,6 +687,48 @@ async function testBudgetOutWithoutProgress () {
   assert.equal(generations.filter(event => event.event === 'started').length, 1)
 }
 
+async function testBudgetOutAfterBobbingInPlace () {
+  const { goals } = pathfinderFork()
+  const names = new Map([['0,63,0', 'water'], ['0,64,0', 'water']])
+  const { bot, updates, generations } = searchBot(names, new Vec3(0.5, 63.95, 0.5))
+  bot.entity.onGround = false
+  bot.entity.isInWater = true
+  bot.pathfinder.movements.exclusionAreasStep.push(block => block.position.x > 0 ? Infinity : 0)
+  bot.pathfinder.thinkTimeout = 75
+  const moving = bot.pathfinder.goto(new goals.GoalBlock(3, 64, 0))
+  moving.catch(() => {})
+  tickWithClock(bot, 2)
+  assert.equal(updates.at(-1).status, 'partial')
+  assert.deepEqual(updates.at(-1).end, { x: 0, z: 0 }, 'the best route rises to the water surface in the starting column')
+  assert.equal(bot.pathfinder.isMoving(), false, 'the bot is already within arrival tolerance of the surface node')
+  tickWithClock(bot, 4)
+  assert.equal(bot.pathfinder.goal, null, 'arriving within the starting spot does not earn a new search')
+  await assert.rejects(moving, { name: 'Timeout' })
+  assert.equal(generations.filter(event => event.event === 'started').length, 1)
+}
+
+function testLiquidDropLimitAppliesToBothDirections () {
+  const Move = pathfinderFork('./lib/move')
+  const names = new Map([['0,64,0', 'water'], ['1,64,0', 'water'], ['2,70,0', 'water'], ['2,73,0', 'stone']])
+  const { bot } = searchBot(names, new Vec3(0.5, 74, 0.5))
+  const movements = bot.pathfinder.movements
+  const start = new Move(0, 74, 0, 0, 0)
+  const towardWater = { x: 1, z: 0 }
+  const hasDeepDrop = () => {
+    const forward = [], down = []
+    movements.getMoveDropDown(start, towardWater, forward)
+    movements.getMoveDown(start, down)
+    return [forward.some(node => node.y === 64), down.some(node => node.y === 64)]
+  }
+  movements.infiniteLiquidDropdownDistance = false
+  assert.deepEqual(hasDeepDrop(), [false, false])
+  const shallow = []
+  movements.getMoveDown(new Move(2, 74, 0, 0, 0), shallow)
+  assert.equal(shallow[0]?.y, 70, 'a drop within the limit still reaches water')
+  movements.infiniteLiquidDropdownDistance = true
+  assert.deepEqual(hasDeepDrop(), [true, true], 'unrestricted movement can use both drops')
+}
+
 // A listener that ends the generation while its result is being reported (goto clears its goal on a
 // failed search) leaves that result uninstalled; upstream still executed it with no goal set.
 // The public getPathTo searches on its own and does not take over the running generation.
@@ -792,6 +834,8 @@ async function main () {
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()
   await testBudgetOutWithoutProgress()
+  await testBudgetOutAfterBobbingInPlace()
+  testLiquidDropLimitAppliesToBothDirections()
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
   testCostCappedExhaustion()

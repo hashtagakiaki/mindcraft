@@ -316,7 +316,7 @@ function isActionCancelled(bot, context) {
 
 function routeMovements(bot, movementOverride = null, positionPolicy = null) {
     const supplied = movementOverride && typeof movementOverride === 'object' ? movementOverride : null;
-    const movements = supplied ?? new pf.Movements(bot);
+    const movements = supplied ?? Object.assign(new pf.Movements(bot), { infiniteLiquidDropdownDistance: false });
     const editPolicy = navigationPolicy();
     if (!nativeNavigationEditScopeActive() && (editPolicy || operationContext()?.nativeNavigationNoEdits)) {
         const policy = editPolicy ?? { allowDig: false, scaffold: 'forbid', scaffoldBlocks: [] };
@@ -3352,18 +3352,8 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                         // An exhausted search proves no route only when no cost cap cut it short.
                         const code = unconfirmedBlocks ? 'no_progress' : targetBlocker?.code ??
                             (path.costCapped ? 'search_limit' : 'route_not_found');
-                        // An allowed scaffold with none in inventory is a cause the caller can fix by gathering.
-                        // movements lists only carried scaffolds, so read the allowed names from the policy.
-                        const editPolicy = navigationPolicy();
-                        const scaffoldNames = editPolicy ? (editPolicy.scaffold === 'forbid' ? [] : [...(editPolicy.scaffoldBlocks ?? [])])
-                            : positionRoute.policy?.allowScaffold ? [...(positionRoute.policy.scaffoldBlocks ?? [])] : [];
-                        const scaffoldCount = bot.inventory.items().filter(item => scaffoldNames.includes(item.name))
-                            .reduce((total, item) => total + item.count, 0);
-                        const noScaffold = scaffoldNames.length > 0 && scaffoldCount === 0;
-                        throw navigationFailure(code, `Path search ended ${path.status} without a safe next segment.`
-                            + (noScaffold ? ` No scaffold blocks (${scaffoldNames.join('/')}) are in inventory, so the search could not pillar or bridge; collect some first, for example with collectBlock({blockType:"dirt"}).` : ''),
-                            { ...search, phase: targetBlocker ? 'target' : 'search', targetBlocker,
-                                scaffold: { allowed: scaffoldNames, inInventory: scaffoldCount } });
+                        throw navigationFailure(code, `Path search ended ${path.status} without a safe next segment.`,
+                            { ...search, phase: targetBlocker ? 'target' : 'search', targetBlocker });
                     }
                 } else if (path.status === 'noPath' || budgetOut && !positionRoute.interaction
                     && reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig)?.code === 'target_unloaded') {
@@ -3411,6 +3401,18 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
             if (checkpoint === goal) return true;
         }
     } catch (error) {
+        if (positionRoute && ['search', 'target'].includes(error.navigation?.phase)) {
+            const editPolicy = navigationPolicy();
+            const allowed = editPolicy
+                ? (editPolicy.scaffold === 'forbid' ? [] : [...editPolicy.scaffoldBlocks])
+                : positionRoute.policy.allowScaffold ? [...positionRoute.policy.scaffoldBlocks] : [];
+            const inInventory = bot.inventory.items().filter(item => allowed.includes(item.name))
+                .reduce((total, item) => total + item.count, 0);
+            error.navigation.scaffold = { allowed, inInventory };
+            if (allowed.length > 0 && inInventory === 0) {
+                error.message += `\nNo scaffold blocks (${allowed.join('/')}) are in inventory, so the search could not pillar or bridge; collect some first, for example with collectBlock({blockType:"dirt"}).`;
+            }
+        }
         // Bare-hand stone takes 7.5 s per block; without naming it, a stalled tunnel read as a
         // search problem and the same move was repeated (mindcraft-qa, 2026-11-28: 6 budget stalls in one run).
         if (['search_limit', 'no_progress'].includes(error?.navigation?.code)) {
@@ -3884,6 +3886,7 @@ function reachPositionSearchSummary(value) {
             ? { x: value.position.x, y: value.position.y, z: value.position.z } : null,
         targetBlocker: value.targetBlocker && typeof value.targetBlocker.code === 'string'
             ? { code: value.targetBlocker.code, feet: value.targetBlocker.feet ?? null, head: value.targetBlocker.head ?? null } : null,
+        ...(value.scaffold ? { scaffold: value.scaffold } : {}),
         observedAt: value.observedAt ?? null,
     };
 }
@@ -5812,7 +5815,7 @@ export async function goToSurface(bot) {
     }
 
     const position = bot.entity.position;
-    const movements = new pf.Movements(bot);
+    const movements = routeMovements(bot);
     const centerX = Math.floor(position.x);
     const centerZ = Math.floor(position.z);
     const candidates = [];

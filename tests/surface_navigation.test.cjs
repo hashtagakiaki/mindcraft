@@ -63,6 +63,7 @@ function makeBot() {
       assert.equal(this.movements.canPlaceOn, false)
       assert.equal(this.movements.allow1by1towers, false)
       assert.equal(this.movements.canOpenDoors, false)
+      assert.equal(this.movements.infiniteLiquidDropdownDistance, false)
       if (bot.failNavigation) throw new Error('fixture path failure')
       if (bot.leavePosition) return
       const selected = goal.goals.find(candidate => bot.reachable?.has(key(candidate.x, candidate.y, candidate.z))) ?? goal.goals[0]
