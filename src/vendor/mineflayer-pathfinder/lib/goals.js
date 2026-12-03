@@ -1,5 +1,28 @@
 const { Vec3 } = require('vec3')
+const { performance } = require('perf_hooks')
 const { getShapeFaceCenters } = require('./shapes')
+
+// A full cube at the feet excludes that goal cell from an unedited route.
+// Unknown cells and a check that runs out of time leave walking candidates open.
+function allGoalFeetBlocked (goal, movements, rangeSq, deadline) {
+  const radius = Math.floor(Math.sqrt(rangeSq))
+  if (![radius, goal.x, goal.y, goal.z].every(Number.isSafeInteger)) return false
+  const position = new Vec3(0, 0, 0)
+  for (let dx = -radius; dx <= radius; dx++) {
+    for (let dy = -radius; dy <= radius; dy++) {
+      for (let dz = -radius; dz <= radius; dz++) {
+        if (performance.now() >= deadline) return false
+        if (dx * dx + dy * dy + dz * dz > rangeSq) continue
+        position.set(goal.x + dx, goal.y + dy, goal.z + dz)
+        const block = movements.bot.blockAt(position, false)
+        if (!block?.shapes?.some(shape =>
+          shape[0] === 0 && shape[1] === 0 && shape[2] === 0 &&
+          shape[3] === 1 && shape[4] === 1 && shape[5] === 1)) return false
+      }
+    }
+  }
+  return true
+}
 
 // Goal base class
 class Goal {
@@ -45,6 +68,10 @@ class GoalBlock extends Goal {
   isEnd (node) {
     return node.x === this.x && node.y === this.y && node.z === this.z
   }
+
+  requiresTerrainEdit (movements, deadline) {
+    return allGoalFeetBlocked(this, movements, 0, deadline)
+  }
 }
 
 // A block position that the player should get within a certain radius of, used for following entities
@@ -69,6 +96,10 @@ class GoalNear extends Goal {
     const dy = this.y - node.y
     const dz = this.z - node.z
     return (dx * dx + dy * dy + dz * dz) <= this.rangeSq
+  }
+
+  requiresTerrainEdit (movements, deadline) {
+    return allGoalFeetBlocked(this, movements, this.rangeSq, deadline)
   }
 }
 

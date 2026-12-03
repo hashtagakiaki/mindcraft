@@ -605,6 +605,33 @@ function testBudgetOutPrefersWalkingProgress () {
   bot.pathfinder.setGoal(null)
 }
 
+async function testBudgetOutCanEnterASolidGoalRegion () {
+  const { goals } = pathfinderFork()
+  const names = new Map([['0,64,0', 'short_grass']])
+  const { bot, digs, updates, generations } = searchBot(names, new Vec3(0.5, 64, 0.5))
+  // The goal's radius lies wholly in stone under an open plain. Searching the
+  // plain first spends the budget on cells that cannot reach the goal.
+  bot.pathfinder.thinkTimeout = 25
+  bot.pathfinder.tickTimeout = 1
+  bot.pathfinder.setGoal(new goals.GoalNear(0, 60, 0, 1))
+  tickWithClock(bot, 2)
+  assert.equal(updates.at(-1).status, 'timeout')
+  assert.ok(updates.at(-1).edits > 0)
+  assert.equal(digs[0]?.y, 63, 'the route starts entering the goal region')
+
+  // In vanilla the short grass falls when its support is dug. The
+  // confirmation event can precede that update in the same server tick.
+  bot.stopDigging = () => {}
+  const grass = bot.blockAt(new Vec3(0, 64, 0))
+  bot.emit('diggingCompleted', bot.blockAt(digs[0]))
+  names.set('0,64,0', 'air')
+  bot.emit('blockUpdate', grass, bot.blockAt(grass.position))
+  assert.equal(generations.at(-1).reason, 'block_updated')
+  assert.equal(bot.pathfinder.isMining(), false, 'reset releases the settled dig before replanning')
+  await sleep(0)
+  bot.pathfinder.setGoal(null)
+}
+
 function testRouteBrakesWhenItsNextStepCannotRun () {
   const { goals } = pathfinderFork()
   const Move = pathfinderFork('./lib/move')
@@ -933,6 +960,7 @@ async function main () {
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
   testBudgetOutPrefersWalkingProgress()
+  await testBudgetOutCanEnterASolidGoalRegion()
   testRouteBrakesWhenItsNextStepCannotRun()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()

@@ -35,6 +35,7 @@ function reconstructPath (node) {
 class AStar {
   constructor (start, movements, goal, timeout, tickTimeout = 40, searchRadius = -1) {
     this.startTime = performance.now()
+    this.firstSliceStartedAt = this.startTime
 
     this.movements = movements
     this.goal = goal
@@ -44,8 +45,11 @@ class AStar {
     this.closedDataSet = new Set()
     // Normal navigation settles the edit-free part of the graph first. An
     // edited shortcut cannot close a cell that is also reachable on foot.
-    // Emergency searches keep prioritizing travel cost to safe footing.
-    this.preferWalking = !movements.waitForFullPath
+    // Emergency searches and goals with no unedited end cell prioritize
+    // travel cost. The end-cell check shares the first search slice.
+    const firstSliceDeadline = this.startTime + Math.min(timeout, tickTimeout)
+    this.preferWalking = !movements.waitForFullPath &&
+      !(movements.canDig && goal.requiresTerrainEdit?.(movements, firstSliceDeadline))
     this.openHeap = this.preferWalking ? new Heap((a, b) => a.requiresEdit - b.requiresEdit || a.f - b.f) : new Heap()
     this.openDataMap = new Map()
 
@@ -76,7 +80,8 @@ class AStar {
   }
 
   compute () {
-    const computeStartTime = performance.now()
+    const computeStartTime = this.firstSliceStartedAt ?? performance.now()
+    this.firstSliceStartedAt = null
     while (!this.openHeap.isEmpty()) {
       if (performance.now() - computeStartTime > this.tickTimeout) { // compute time per tick
         return this.makeResult('partial', this.bestProgress())

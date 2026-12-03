@@ -140,8 +140,6 @@ function inject (bot) {
   function detectDiggingStopped () {
     digging = false
     digStarted = false
-    bot.removeListener('diggingAborted', detectDiggingStopped)
-    bot.removeListener('diggingCompleted', detectDiggingStopped)
   }
 
   function resetPath (reason, clearStates = true) {
@@ -153,12 +151,10 @@ function inject (bot) {
     searchReason = reason
     path = []
     routeDigCells.clear()
-    if (digging && !digStarted) digging = false
-    if (digStarted) {
-      bot.on('diggingAborted', detectDiggingStopped)
-      bot.on('diggingCompleted', detectDiggingStopped)
-      bot.stopDigging()
-    }
+    if (digStarted) bot.stopDigging()
+    // A neighboring update can reset the route after server confirmation has
+    // emitted diggingCompleted, before the old dig promise has settled.
+    detectDiggingStopped()
     placing = false
     if (reason === 'goal_updated' || reason === 'movements_updated') awaitingPillarLanding = false
     pathUpdated = false
@@ -200,8 +196,7 @@ function inject (bot) {
   }
 
   bot.on('physicsTick', monitorMovement)
-  // autonomy fork: mineflayer removes every diggingAborted listener before it
-  // cancels the dig on death, and a reset route ignores the dig's rejection.
+  // autonomy fork: a reset route ignores its old dig's rejection on death.
   bot.on('death', detectDiggingStopped)
 
   // Moves raw block coordinates to the standing position, up to the first node
@@ -477,8 +472,8 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: partial routes stop before their first edit. A* only
-  // proposes edits on timeout after exhausting the walking frontier. The
+  // autonomy fork: partial routes stop before their first edit. A* can
+  // propose edits on timeout once it has ruled out an unedited route. The
   // installed route keeps its edits through its own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
