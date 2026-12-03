@@ -19,9 +19,9 @@ function inject (bot) {
   const lavaType = bot.registry.blocksByName.lava.id
   const ladderId = bot.registry.blocksByName.ladder.id
   const vineId = bot.registry.blocksByName.vine.id
+  const airBlocks = new Set(['air', 'cave_air', 'void_air'].flatMap(name => bot.registry.blocksByName[name]?.id ?? []))
   let stateMovements = new Movements(bot)
   let stateGoal = null
-  let goalSearchTimedOut = false
   // autonomy fork: one A* run is one search generation. It continues across
   // ticks while partial and ends when resetPath discards it (goal, movements,
   // nearby block or chunk change, a route edit, stop, stuck). Upstream kept the
@@ -35,6 +35,8 @@ function inject (bot) {
   let pathUpdated = false
   let digging = false
   let digStarted = false
+  // autonomy fork: cells the installed path has started to dig (see blockUpdate).
+  const routeDigCells = new Set()
   let pathGeneration = 0
   let routeEditGeneration = 0
   let placing = false
@@ -150,6 +152,7 @@ function inject (bot) {
     search = null
     searchReason = reason
     path = []
+    routeDigCells.clear()
     if (digging && !digStarted) digging = false
     if (digStarted) {
       bot.on('diggingAborted', detectDiggingStopped)
@@ -169,7 +172,6 @@ function inject (bot) {
 
   bot.pathfinder.setGoal = (goal, dynamic = false) => {
     routeEditGeneration++
-    if (goal !== stateGoal) goalSearchTimedOut = false
     stateGoal = goal
     dynamicGoal = dynamic
     bot.emit('goal_updated', goal, dynamic)
@@ -448,11 +450,16 @@ function inject (bot) {
     fullStop()
   }
 
+  // autonomy fork: the path was planned with its dug cells empty, so a dug
+  // cell turning into air keeps the path. Upstream restarted the search after
+  // every route dig; the next search was still partial, so a timed-out route
+  // could only continue on routes from a few milliseconds of search, which dig
+  // toward the goal instead of around (mindcraft-qa 2026-12-04, cooked-mutton).
   bot.on('blockUpdate', (oldBlock, newBlock) => {
     if (!oldBlock || !newBlock) return
-    if (isPositionNearPath(oldBlock.position, path) && oldBlock.type !== newBlock.type) {
-      resetPath('block_updated', false)
-    }
+    if (!isPositionNearPath(oldBlock.position, path) || oldBlock.type === newBlock.type) return
+    if (routeDigCells.has(oldBlock.position.toString()) && airBlocks.has(newBlock.type)) return
+    resetPath('block_updated', false)
   })
 
   bot.on('chunkColumnLoad', (chunk) => {
@@ -470,14 +477,14 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: give the goal one think budget to find a cheaper route.
-  // After a timeout, use the best route even when an edit starts a new search.
+  // autonomy fork: a search edits only once it completes or uses up its think
+  // budget; a partial route is walked up to its first edit. A timed-out route
+  // keeps its edits until the bot walks it to the end (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
     const generation = search.generation
     result.generation = generation
-    if (result.status === 'timeout') goalSearchTimedOut = true
-    if (result.status === 'partial' && !goalSearchTimedOut) {
+    if (result.status === 'partial') {
       const firstEdit = result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
       if (firstEdit >= 0) {
         result.withheldNodes = result.path.length - firstEdit
@@ -614,6 +621,7 @@ function inject (bot) {
           return
         }
         digging = true
+        routeDigCells.add(position.toString())
         const block = bot.blockAt(position, false)
         const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
         const submergedDig = bot.entity.isInWater || Movements.isWaterFilled(bot.blockAt(eye))

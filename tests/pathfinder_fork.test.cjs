@@ -632,7 +632,9 @@ function testRouteBrakesWhenItsNextStepCannotRun () {
   }
 }
 
-// A timed-out goto can edit from partial routes after a block update starts a new search.
+// A timed-out route keeps its edits until the bot walks it: its own dug cells
+// turning into air keep the route. Any other change near it starts a new
+// search, which withholds edits again until that search completes or times out.
 async function testBudgetOutExecutesEdits () {
   const { goals } = pathfinderFork()
   const names = detourWorld()
@@ -654,25 +656,31 @@ async function testBudgetOutExecutesEdits () {
   assert.equal(digs[0]?.x, 3, 'goto starts digging the budget-out route')
   await sleep(0)
 
-  const oldBlock = bot.blockAt(digs[0])
-  names.delete(`${digs[0].x},${digs[0].y},${digs[0].z}`)
-  bot.emit('blockUpdate', oldBlock, bot.blockAt(digs[0]))
+  const update = (position, name) => {
+    const oldBlock = bot.blockAt(position)
+    names.set(`${position.x},${position.y},${position.z}`, name)
+    bot.emit('blockUpdate', oldBlock, bot.blockAt(position))
+  }
+  update(digs[0], 'air')
   tickWithClock(bot, 1)
-  assert.deepEqual(generations.at(-1), { event: 'started', generation: 2, reason: 'block_updated', start: { x: 2.5, y: 64, z: 0.5 } })
-  assert.equal(bot.pathfinder.goal, goal)
-  assert.equal(updates.at(-1).status, 'partial')
-  assert.equal(updates.at(-1).withheldNodes, 0)
-  assert.equal(digs.length, 2, 'the next partial can dig without waiting for another timeout')
+  assert.equal(generations.length, 1, 'the dug cell clearing keeps the timed-out route')
+  assert.equal(updates.at(-1).status, 'timeout')
+  assert.equal(digs.length, 2, 'the route digs its next block without another search')
   assert.notDeepEqual(digs[1], digs[0])
   await sleep(0)
 
-  bot.pathfinder.setGoal(new goals.GoalBlock(7, 64, 0))
-  await assert.rejects(moving, { name: 'GoalChanged' })
+  // A dug cell the route planned as air fills with water instead.
+  update(digs[1], 'water')
   tickWithClock(bot, 1)
-  assert.equal(updates.at(-1).status, 'partial')
-  assert.ok(updates.at(-1).withheldNodes > 0, 'a new goal waits for its own search budget')
+  assert.deepEqual(generations.slice(1), [
+    { event: 'discarded', generation: 1, reason: 'block_updated', status: 'timeout' },
+    { event: 'started', generation: 2, reason: 'block_updated', start: { x: 2.5, y: 64, z: 0.5 } }
+  ])
+  assert.equal(updates.at(-1).generation, 2)
+  assert.equal(updates.at(-1).edits, 0, 'the new search plans through the water')
   assert.equal(digs.length, 2)
   bot.pathfinder.setGoal(null)
+  await assert.rejects(moving, { name: 'GoalChanged' })
 }
 
 async function testBudgetOutAfterWalking () {
