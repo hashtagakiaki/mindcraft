@@ -26,7 +26,7 @@ function inject (bot) {
   // nearby block or chunk change, a route edit, stop, stuck). Upstream kept the
   // context in a variable that the public getPathTo also overwrote, so a
   // reachability check during navigation continued its own search as the route.
-  let search = null // { generation, context, status }
+  let search = null // { generation, context, status, lastReached }
   let searchGeneration = 0
   let searchReason = 'goal_updated'
   let dynamicGoal = false
@@ -261,10 +261,6 @@ function inject (bot) {
     return newPath
   }
 
-  function pathFromPlayer (path) {
-    trimPassedNodes(path, bot.entity.position)
-  }
-
   // Same standing block, whether or not centerPlainNodes moved the node onto
   // the block's surface.
   function sameSpot (a, b) {
@@ -468,18 +464,32 @@ function inject (bot) {
       }
     }
     if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []
+    if (result.status === 'timeout' && !stateMovements.waitForFullPath && search.lastReached) {
+      // Trimming retains the final node for the movement loop. A final node
+      // already reached during a partial result needs no second approach.
+      const end = result.path[0]
+      if (result.path.length === 1 && end.centered && sameSpot(end, search.lastReached) && sameSpot(end, bot.entity.position)) {
+        result.path.pop()
+      }
+      if (result.path.length === 0) result.restarting = true
+    }
     search.status = result.status
     bot.emit('path_update', result)
     // A listener can end this generation while handling its result.
     if (search?.generation !== generation) return
     path = result.status === 'noPath' ? [] : result.path
+    if (result.restarting) {
+      resetPath('timeout_path_complete', false)
+      fullStop()
+      return true
+    }
   }
 
   function startSearch () {
     if (stateMovements.updateLavaAvoidance) stateMovements.updateLavaAvoidance()
     const { value: { result, astarContext: context } } =
       bot.pathfinder.getPathFromTo(stateMovements, bot.entity.position, stateGoal).next()
-    search = { generation: ++searchGeneration, context, status: null }
+    search = { generation: ++searchGeneration, context, status: null, lastReached: null }
     const start = bot.entity.position
     bot.emit('path_search_started', { generation: search.generation, reason: searchReason,
       start: { x: start.x, y: start.y, z: start.z } })
@@ -519,11 +529,12 @@ function inject (bot) {
     if (search?.status === 'partial') {
       const results = search.context.compute()
       results.path = postProcessPath(results.path.map(node => Object.assign(new Move(), node, { toBreak: [...node.toBreak], toPlace: [...node.toPlace] })))
-      pathFromPlayer(results.path)
       const target = path[0]
-      installSearchResult(results)
+      const passed = trimPassedNodes(results.path, bot.entity.position)
+      if (target && passed.some(node => sameSpot(node, target))) search.lastReached = target
+      if (installSearchResult(results)) return
       // autonomy fork: every continued result starts again at the search start,
-      // and pathFromPlayer trims the nodes the bot has reached before the
+      // and trimPassedNodes trims the nodes the bot has reached before the
       // centered arrival check below can see them. Upstream never counted that
       // progress, so a search running longer than the stuck timeout reset the
       // path of a bot that was walking normally.
@@ -756,6 +767,7 @@ function inject (bot) {
         stop()
         return
       }
+      search.lastReached = nextPoint
       path.shift()
       if (path.length === 0) { // done
         // If the block the bot is standing on is not a full block only checking for the floored position can fail as

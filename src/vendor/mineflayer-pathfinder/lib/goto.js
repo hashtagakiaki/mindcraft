@@ -3,7 +3,7 @@
 // Upstream resolved on any goal_reached or empty path_update (including an
 // empty partial path and a stale reached event for another goal), ignored the
 // bot ending, and left the goal set after a failure. This contract rejects
-// noPath, a timeout without a route, and a completed empty path that does not satisfy the goal,
+// noPath, a terminal timeout, and a completed empty path that does not satisfy the goal,
 // rejects with the original error when a route dig, placement or equip fails,
 // resolves only when this goal is reached and satisfied at the bot's feet,
 // clears its own goal on failure, and settles on the next tick so callers can
@@ -60,7 +60,7 @@ function goto (bot, goal) {
       if (pathfinder.goal !== goal) return
       if (result?.status === 'noPath') {
         finish(error('NoPath', 'No path to the goal'), true)
-      } else if (result?.status === 'timeout' && !result.path?.length) {
+      } else if (result?.status === 'timeout' && !result.path?.length && !result.restarting) {
         finish(error('Timeout', 'Path search timed out'), true)
       } else if (result?.status === 'success' && result.path?.length === 0 && !goalSatisfied(goal, bot)) {
         finish(error('NoPath', 'Path completed without reaching the goal'), true)

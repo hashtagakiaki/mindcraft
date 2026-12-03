@@ -9,7 +9,7 @@
 // bot and the next plan dug it out again. Before an edit node, the preceding
 // move is dropped only once it is actually reached.
 function trimPassedNodes (path, position) {
-  if (path.length === 0) return
+  if (path.length === 0) return []
   let minI = 0
   let minDistance = 1000
   for (let i = 0; i < path.length; i++) {
@@ -45,7 +45,7 @@ function trimPassedNodes (path, position) {
     minI += reached || passed ? 1 : 0
   }
 
-  path.splice(0, minI)
+  return path.splice(0, minI)
 }
 
 module.exports = { trimPassedNodes }

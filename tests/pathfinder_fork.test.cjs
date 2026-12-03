@@ -616,6 +616,57 @@ async function testBudgetOutExecutesEdits () {
   await assert.rejects(moving, { name: 'GoalChanged' })
 }
 
+async function testBudgetOutAfterWalking () {
+  const { goals } = pathfinderFork()
+  const { bot, updates, generations } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+  bot.pathfinder.tickTimeout = 0.025
+  bot.pathfinder.thinkTimeout = 75
+  bot.pathfinder.movements.exclusionAreasStep.push(block => block.position.x > 1 ? Infinity : 0)
+  const goal = new goals.GoalBlock(3, 64, 0)
+  const moving = bot.pathfinder.goto(goal)
+  moving.catch(() => {})
+  tickWithClock(bot, 3, tick => {
+    if (tick === 0) {
+      assert.equal(updates.at(-1).status, 'partial')
+      assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 })
+      bot.entity.position.x = 1.5
+    } else if (tick === 1) {
+      assert.equal(updates.at(-1).status, 'partial')
+      assert.equal(bot.pathfinder.isMoving(), false, 'the bot consumed the partial route')
+      // Drift within the reached block, outside the movement loop's arrival tolerance.
+      bot.entity.position.x = 1.75
+    }
+  })
+  assert.equal(updates.at(-1).status, 'timeout')
+  assert.equal(updates.at(-1).end, undefined, 'the timeout does not reissue the already reached node')
+  assert.equal(bot.pathfinder.goal, goal, 'goto remains pending through a timeout after progress')
+
+  bot.pathfinder.thinkTimeout = 5000
+  bot.pathfinder.tickTimeout = 40
+  bot.pathfinder.movements.exclusionAreasStep.pop()
+  tickWithClock(bot, 3, tick => { bot.entity.position.x = 2.5 + tick })
+  assert.equal(bot.pathfinder.goal, null, 'the restarted search reached the original goal')
+  await moving
+  assert.deepEqual(generations.filter(event => event.event === 'started').map(({ generation, reason }) => [generation, reason]),
+    [[1, 'goal_updated'], [2, 'timeout_path_complete']])
+}
+
+async function testBudgetOutWithoutProgress () {
+  const { goals } = pathfinderFork()
+  const { bot, updates, generations } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+  // Allow exploring sideways and backwards, but forbid moves toward the goal.
+  bot.pathfinder.movements.exclusionAreasStep.push(block => block.position.x > 0 ? Infinity : 0)
+  bot.pathfinder.thinkTimeout = 75
+  const moving = bot.pathfinder.goto(new goals.GoalBlock(3, 64, 0))
+  moving.catch(() => {})
+  tickWithClock(bot, 5)
+  assert.equal(bot.pathfinder.goal, null, 'an empty timeout without progress cleared the goal')
+  await assert.rejects(moving, { name: 'Timeout', message: 'Path search timed out' })
+  assert.equal(updates.at(-1).status, 'timeout')
+  assert.equal(updates.at(-1).end, undefined)
+  assert.equal(generations.filter(event => event.event === 'started').length, 1)
+}
+
 // A listener that ends the generation while its result is being reported (goto clears its goal on a
 // failed search) leaves that result uninstalled; upstream still executed it with no goal set.
 // The public getPathTo searches on its own and does not take over the running generation.
@@ -719,6 +770,8 @@ async function main () {
   testDiagonalNeedsBothSides()
   testPartialSearchWithholdsEdits()
   await testBudgetOutExecutesEdits()
+  await testBudgetOutAfterWalking()
+  await testBudgetOutWithoutProgress()
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
   testCostCappedExhaustion()
