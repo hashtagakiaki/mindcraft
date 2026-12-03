@@ -3470,7 +3470,10 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
     const onEscapeTick = () => {
         if (bot.pathfinder.goal !== goal || !goal.observedEscape?.()) return;
         escapeReached = true;
+        const swimming = bot.getControlState?.('jump') === true
+            && (bot.entity.isInWater || isWaterFilled(bot.blockAt(bot.entity.position)));
         stopOwnedNavigation();
+        if (swimming) bot.setControlState('jump', true);
     };
     try {
         bestGoalDistance = goal.heuristic(navigationGoalPosition(bot));

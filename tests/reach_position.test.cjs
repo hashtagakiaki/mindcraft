@@ -266,6 +266,7 @@ function makeBot({ gap = [], wall = [], hazards = [], unknown = [], solidBlocks 
     getPathTo(movements, goal, timeout) { return this._route(movements, goal, timeout ?? 1200, 1000, -1) },
     async goto(goal) {
       this.goal = goal
+      const waterEscape = goal.observedEscape && ['water', 'kelp', 'kelp_plant'].includes(blockAt(bot.entity.position.offset(0, 1.62, 0))?.name)
       if (navigationDelay) await delay(navigationDelay)
       const result = this._route(this.movements, goal, 1200, 1000, -1)
       bot.emit('path_update', result)
@@ -295,7 +296,12 @@ function makeBot({ gap = [], wall = [], hazards = [], unknown = [], solidBlocks 
       } else {
         bot.entity.onGround = true
       }
-      if (goal.observedEscape) { bot.emit('physicsTick'); bot.emit('physicsTick') }
+      if (goal.observedEscape) {
+        bot.emit('physicsTick')
+        if (waterEscape) assert.equal(goal.observedEscape(), false, 'one safe tick does not finish a water escape')
+        bot.emit('physicsTick')
+        if (waterEscape) assert.equal(goal.observedEscape(), true, 'two safe ticks finish a water escape')
+      }
       bot.emit('goal_reached', goal)
     },
   }
@@ -1392,6 +1398,11 @@ async function main() {
         [64, 65, 66].map(y => ({ x, y, z, name: 'bedrock' })) : []))
       const submerged = makeBot({ hazards: waterColumn, solidBlocks: [roof], wall: enclosure })
       submerged.entity.onGround = false
+      const setSubmergedGoal = submerged.pathfinder.setGoal
+      submerged.pathfinder.setGoal = function (goal) {
+        setSubmergedGoal.call(this, goal)
+        if (!goal) submerged.setControlState('jump', false)
+      }
       assert.equal(await skills.escapeHazard(submerged), true)
       assert.match(submerged.output, /"mode":"local-search"/)
       assert.equal(submerged.blockAt(new Vec3(0, 66, 0)).name, 'air',
