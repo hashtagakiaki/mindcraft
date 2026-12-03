@@ -2977,6 +2977,11 @@ const navigationHazardMonitors = new WeakMap();
 const navigationOwners = new WeakSet();
 const surfaceSwimmers = new WeakMap();
 
+function intentionalSubmersion(bot) {
+    return !bot.pathfinder.goal?.observedEscape && (bot.pathfinder.goal || navigationOwners.has(bot))
+        && bot.pathfinder.movements?.allowSubmerged === true;
+}
+
 // Installed after pathfinder so its input is applied after the pathfinder's tick.
 export function initSurfaceSwimming(bot) {
     if (surfaceSwimmers.has(bot)) return;
@@ -2986,8 +2991,8 @@ export function initSurfaceSwimming(bot) {
         const oxygen = bot.oxygenLevel;
         if (Number.isFinite(oxygen) && oxygen >= 0)
             state.oxygen = Math.max(state.oxygen ?? oxygen, oxygen);
-        const intentionalDive = bot.pathfinder.goal && !bot.pathfinder.goal.observedEscape
-            && bot.pathfinder.movements?.allowSubmerged;
+        const intentionalDive = intentionalSubmersion(bot);
+        if (intentionalDive && state.holding) bot.setControlState('jump', false);
         state.holding = !intentionalDive && (bot.entity?.isInWater === true
             || isWaterFilled(bot.blockAt(bot.entity.position)));
         if (state.holding) bot.setControlState('jump', true);
@@ -2999,7 +3004,7 @@ export function surfaceSwimmingHeld(bot) {
 }
 
 export function waterNeedsRecovery(bot) {
-    if (bot.pathfinder.goal && bot.pathfinder.movements?.allowSubmerged) return false;
+    if (intentionalSubmersion(bot)) return false;
     const oxygen = bot.oxygenLevel;
     if (!Number.isFinite(oxygen) || oxygen < 0) return true;
     const peak = surfaceSwimmers.get(bot)?.oxygen ?? oxygen;

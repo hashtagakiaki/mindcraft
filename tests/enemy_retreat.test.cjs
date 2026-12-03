@@ -232,7 +232,7 @@ async function main() {
       assert.equal(skills.waterNeedsRecovery(bot), true, 'a lid triggers recovery before oxygen falls')
       roof = false
       bot.pathfinder.goal = {}; bot.pathfinder.movements = { allowSubmerged: true }
-      jump = false; bot.emit('physicsTick')
+      bot.emit('physicsTick')
       assert.equal(jump, false, 'intentional diving does not hold jump')
       assert.equal(skills.waterNeedsRecovery(bot), false, 'intentional diving does not trigger water recovery')
       bot.pathfinder.goal = null; bot.entity.position.y = 64.5
