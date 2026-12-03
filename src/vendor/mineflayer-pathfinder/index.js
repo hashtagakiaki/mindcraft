@@ -21,6 +21,7 @@ function inject (bot) {
   const vineId = bot.registry.blocksByName.vine.id
   let stateMovements = new Movements(bot)
   let stateGoal = null
+  let goalSearchTimedOut = false
   // autonomy fork: one A* run is one search generation. It continues across
   // ticks while partial and ends when resetPath discards it (goal, movements,
   // nearby block or chunk change, a route edit, stop, stuck). Upstream kept the
@@ -168,6 +169,7 @@ function inject (bot) {
 
   bot.pathfinder.setGoal = (goal, dynamic = false) => {
     routeEditGeneration++
+    if (goal !== stateGoal) goalSearchTimedOut = false
     stateGoal = goal
     dynamicGoal = dynamic
     bot.emit('goal_updated', goal, dynamic)
@@ -450,13 +452,14 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: while a search can still find a cheaper route, walk only
-  // up to its first edit. Once the think budget expires, use its best route.
+  // autonomy fork: give the goal one think budget to find a cheaper route.
+  // After a timeout, use the best route even when an edit starts a new search.
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
     const generation = search.generation
     result.generation = generation
-    if (result.status === 'partial') {
+    if (result.status === 'timeout') goalSearchTimedOut = true
+    if (result.status === 'partial' && !goalSearchTimedOut) {
       const firstEdit = result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
       if (firstEdit >= 0) {
         result.withheldNodes = result.path.length - firstEdit

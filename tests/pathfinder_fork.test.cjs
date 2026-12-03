@@ -593,12 +593,14 @@ function testPartialSearchWithholdsEdits () {
   assert.ok(updates.every(update => update.generation === 1))
 }
 
-// The same route is withheld while partial and can dig once its think budget expires.
+// A timed-out goto can edit from partial routes after a block update starts a new search.
 async function testBudgetOutExecutesEdits () {
   const { goals } = pathfinderFork()
-  const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
+  const names = detourWorld()
+  const { bot, digs, updates, generations } = searchBot(names, new Vec3(2.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
-  const moving = bot.pathfinder.goto(new goals.GoalBlock(6, 64, 0))
+  const goal = new goals.GoalBlock(6, 64, 0)
+  const moving = bot.pathfinder.goto(goal)
   moving.catch(() => {})
   tickWithClock(bot, 2, tick => {
     if (tick !== 0) return
@@ -612,8 +614,26 @@ async function testBudgetOutExecutesEdits () {
   assert.ok(updates.at(-1).edits > 0)
   assert.equal(digs[0]?.x, 3, 'goto starts digging the budget-out route')
   await sleep(0)
-  bot.pathfinder.setGoal(null)
+
+  const oldBlock = bot.blockAt(digs[0])
+  names.delete(`${digs[0].x},${digs[0].y},${digs[0].z}`)
+  bot.emit('blockUpdate', oldBlock, bot.blockAt(digs[0]))
+  tickWithClock(bot, 1)
+  assert.deepEqual(generations.at(-1), { event: 'started', generation: 2, reason: 'block_updated', start: { x: 2.5, y: 64, z: 0.5 } })
+  assert.equal(bot.pathfinder.goal, goal)
+  assert.equal(updates.at(-1).status, 'partial')
+  assert.equal(updates.at(-1).withheldNodes, 0)
+  assert.equal(digs.length, 2, 'the next partial can dig without waiting for another timeout')
+  assert.notDeepEqual(digs[1], digs[0])
+  await sleep(0)
+
+  bot.pathfinder.setGoal(new goals.GoalBlock(7, 64, 0))
   await assert.rejects(moving, { name: 'GoalChanged' })
+  tickWithClock(bot, 1)
+  assert.equal(updates.at(-1).status, 'partial')
+  assert.ok(updates.at(-1).withheldNodes > 0, 'a new goal waits for its own search budget')
+  assert.equal(digs.length, 2)
+  bot.pathfinder.setGoal(null)
 }
 
 async function testBudgetOutAfterWalking () {
