@@ -152,6 +152,7 @@ const modes_list = [
                     modeDecision(this, bot, 'hazard_egress', { hazard, blockAbove: blockAbove.name }));
             }
             else if (this.fall_blocks.some(name => blockAbove.name.includes(name))) {
+                if (skills.ownsNavigationHazardRecovery(bot)) return;
                 execute(this, agent, async () => {
                     await skills.moveAway(bot, 2);
                 }, -1, modeDecision(this, bot, 'falling_block_overhead', { block: blockAbove.name }));

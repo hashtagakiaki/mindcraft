@@ -63,6 +63,8 @@ async function main() {
     const world = await import(pathToFileURL(path.join(root, 'src/agent/library/world.js')))
     const skills = await import(pathToFileURL(path.join(root, 'src/agent/library/skills.js')))
     const boxed = makeBot({ enclosed: true }), zombie = enemy(2, 4.5)
+    const pausedModes = []
+    boxed.modes.pause = mode => pausedModes.push(mode)
     boxed.entities[2] = zombie
     // This is the original admission rule, exercised with the real pathfinder.
     const old = new Movements(boxed); Object.assign(old, { canDig: false, canPlaceOn: false, canOpenDoors: false })
@@ -72,6 +74,9 @@ async function main() {
     assert.equal(await world.isClearPath(boxed, zombie), false)
     assert.deepEqual(await world.getNearbyThreats(boxed), [])
     assert.equal(await skills.avoidEnemies(boxed, 8), true)
+    assert.ok(!pausedModes.includes('self_preservation'), 'retreat keeps survival responses enabled')
+    assert.equal(await skills.attackNearest(boxed, 'squid'), false)
+    assert.ok(!pausedModes.includes('self_preservation'), 'aquatic target search keeps survival responses enabled')
     assert.equal(boxed.installed.length, 0, 'wall-separated enemies never start retreat')
     const ledge = makeBot({ raised: true }); ledge.entities[2] = zombie
     assert.deepEqual(await world.getNearbyThreats(ledge), [], 'a downhill route does not let the mob climb a four-block ledge')
@@ -160,6 +165,97 @@ async function main() {
       'a healthy bot fights a lone creeper within the retreat distance')
     assert.equal(await triggeredMode({ enemies: [enemy(22, 5.5, 'creeper')], health: 8 }), 'cowardice:dangerous_encounter',
       'a low-health bot still retreats from a creeper within the retreat distance')
+    // A navigation-owned egress suppresses both overhead and bucket reflexes.
+    for (const [name, y, reason] of [['sand', 65, 'falling_block_overhead'], ['fire', 64, 'fire_or_lava_with_bucket']]) {
+      for (const owned of [false, true]) {
+        const bot = makeBot(), base = bot.blockAt, events = []
+        if (name === 'sand') bot.entity.eyeHeight = 0.5
+        bot.blockAt = p => {
+          if (Math.floor(p.x) !== 0 || Math.floor(p.y) !== y || Math.floor(p.z) !== 0) return base(p)
+          const block = Block.fromStateId(registry.blocksByName[name].defaultState)
+          block.position = p.floored(); return block
+        }
+        bot.inventory.findInventoryItem = () => ({ name: 'water_bucket' })
+        bot.pathfinder.goal = owned ? { observedEscape: () => false } : null
+        if (name === 'fire' && !owned) {
+          bot.pathfinder.goal = {}
+          bot.pathfinder.movements = { allowSubmerged: true }
+        }
+        bot._mindcraftDiagnosticRecord = (type, detail) => events.push({ type, detail })
+        initModes({ ...modeAgent, bot, isIdle: () => false,
+          prompter: { getInitModes: () => ({ self_preservation: true, cowardice: false, self_defense: false,
+            hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false }) },
+          actions: { currentActionLabel: 'fixture', currentAction: null,
+            runAction: async () => ({ success: false, message: 'fixture' }) } })
+        await bot.modes.update()
+        assert.equal(events.find(event => event.type === 'mode_action_triggered')?.detail.reason ?? null,
+          owned ? null : reason, `${name}: only navigation or the mode handles the hazard`)
+      }
+    }
+    // While retreat owns its route, the mode must not start a second egress.
+    // The route watcher handles the falling oxygen and then resumes the retreat.
+    {
+      const bot = makeBot(), base = bot.blockAt, events = [], controls = new Map()
+      bot.entities[2] = enemy(2, 4.5)
+      bot.oxygenLevel = 20
+      let underwater = false, modeHazard = null
+      bot.blockAt = p => {
+        const x = Math.floor(p.x), y = Math.floor(p.y), z = Math.floor(p.z)
+        if (x === 0 && z === 0 && ((modeHazard === 'sand' && y === 65) || (modeHazard === 'fire' && y === 64))) {
+          const block = Block.fromStateId(registry.blocksByName[modeHazard].defaultState)
+          block.position = p.floored(); return block
+        }
+        if (!underwater || x !== 0 || z !== 0 || (y !== 64 && y !== 65)) return base(p)
+        const block = Block.fromStateId(registry.blocksByName.water.defaultState)
+        block.position = p.floored(); return block
+      }
+      bot.setControlState = (key, value) => controls.set(key, value)
+      bot.getControlState = key => controls.get(key) === true
+      bot.inventory.findInventoryItem = () => ({ name: 'water_bucket' })
+      bot._mindcraftDiagnosticRecord = (type, detail) => events.push({ type, detail })
+      bot.pathfinder.goto = async function (goal) {
+        assert.equal(typeof goal.observedEscape, 'function')
+        this.goal = goal
+        bot.entity.position = new Vec3(-2.5, 64, .5)
+        bot.entity.onGround = true
+        bot.emit('physicsTick'); bot.emit('physicsTick')
+      }
+      initModes({ ...modeAgent, bot, isIdle: () => false,
+        prompter: { getInitModes: () => ({ self_preservation: true, cowardice: false, self_defense: false,
+          hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false }) },
+        actions: { currentActionLabel: 'avoidEnemies', currentAction: null,
+          runAction: async () => { throw new Error('mode must not duplicate the route egress') } } })
+      const retreat = skills.avoidEnemies(bot, 8)
+      const waitFor = async predicate => {
+        const deadline = Date.now() + 3000
+        while (!predicate() && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.ok(predicate(), 'retreat did not reach the expected state')
+      }
+      try {
+        await waitFor(() => bot.installed.length > 0)
+        bot.entity.eyeHeight = 0.5
+        modeHazard = 'sand'
+        await bot.modes.update()
+        modeHazard = 'fire'
+        bot.entity.eyeHeight = 1.62
+        await bot.modes.update()
+        assert.ok(!events.some(event => event.type === 'mode_action_triggered'), 'mode defers during moving retreat')
+        modeHazard = null
+        underwater = true
+        bot.entity.position.y = 64.2
+        bot.emit('physicsTick')
+        bot.oxygenLevel = 18
+        await bot.modes.update()
+        assert.ok(!events.some(event => event.type === 'mode_action_triggered'), 'mode defers to retreat navigation')
+        bot.emit('physicsTick')
+        await waitFor(() => events.some(event => event.type === 'hazard_egress_finished' && event.detail.result === 'escaped'))
+        assert.ok(events.some(event => event.type === 'hazard_egress_started' && event.detail.hazard === 'water'))
+        await waitFor(() => bot.installed.length >= 2)
+      } finally {
+        bot.interrupt_code = true
+        await retreat
+      }
+    }
     // self_preservation in a submerged column (feet and head in water) under the given block.
     const submerged = async (ceilingName, { feetY = 64.2, column = { 64: 'water', 65: 'water' } } = {}) => {
       const bot = makeBot(), base = bot.blockAt

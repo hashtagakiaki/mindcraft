@@ -1215,8 +1215,6 @@ export async function attackNearest(bot, mobType, kill=true, range=64) {
      * await skills.attackNearest(bot, "zombie", true);
      **/
     bot.modes.pause('cowardice');
-    if (AQUATIC_MOBS.has(mobType))
-        bot.modes.pause('self_preservation'); // so it can go underwater. TODO: have an drowning mode so we don't turn off all self_preservation
     const mob = world.getNearbyEntities(bot, range).find(entity => entity.name === mobType);
     if (mob) {
         return await attackEntity(bot, mob, kill);
@@ -4900,7 +4898,6 @@ export async function avoidEnemies(bot, distance=16) {
      * @example
      * await skills.avoidEnemies(bot, 8);
      **/
-    bot.modes.pause('self_preservation'); // prevents damage-on-low-health from interrupting the bot
     const movement = routeMovements(bot);
     movement.canDig = false;
     movement.allow1by1towers = false;
