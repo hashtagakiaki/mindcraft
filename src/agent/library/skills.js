@@ -1468,6 +1468,7 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             if (collectDrops) await pickupNearbyItems(bot);
             return true;
         } catch (err) {
+            if (err.name === 'ReachCancelledError' || isActionCancelled(bot, combatOwner)) return false;
             return failSkill(bot, err.navigation?.code ?? 'action_error', `Combat failed: ${err.message}.`, { navigation: err.navigation });
         } finally {
             unregisterScaffoldRestore();
@@ -2973,6 +2974,7 @@ function navigationGoalPosition(bot) {
 
 const navigationHazardMonitors = new WeakMap();
 const navigationOwners = new WeakSet();
+const navigationGenerations = new WeakMap();
 const surfaceSwimmers = new WeakMap();
 
 function intentionalSubmersion(bot) {
@@ -3063,7 +3065,51 @@ export function ownsNavigationHazardRecovery(bot) {
     return navigationOwners.has(bot) || !!bot.pathfinder.goal?.observedEscape;
 }
 
-function watchDynamicNavigation(bot, movements, suspend = () => {}, restore = () => {}) {
+function navigationRecovery(bot) {
+    const owner = operationContext() ?? getActionContext(bot);
+    const generation = (navigationGenerations.get(bot) ?? 0) + 1;
+    navigationGenerations.set(bot, generation);
+    let pending = null;
+    const invalidate = () => {
+        if (navigationGenerations.get(bot) !== generation) return;
+        navigationGenerations.set(bot, generation + 1);
+    };
+    const active = () => {
+        if (isActionCancelled(bot, owner)) invalidate();
+        if (navigationGenerations.get(bot) !== generation)
+            throw Object.assign(new Error('Navigation cancelled.'), { name: 'ReachCancelledError' });
+    };
+    // Death, a user stop, a new instruction and a mode takeover all reach here as the action's abort.
+    owner?.signal?.addEventListener('abort', invalidate, { once: true });
+    return {
+        active,
+        async run(goal, movements, hazard = null, restore = async () => {}) {
+            active();
+            if (pending) return pending;
+            pending = (async () => {
+                try {
+                    if (hazard) await recoverInterruptedNavigation(bot, goal, movements, hazard);
+                    else await escapeHazard(bot, movements, goal);
+                } catch (error) {
+                    active();
+                    throw error;
+                }
+                active();
+                try { await restore(); }
+                catch (error) { active(); throw error; }
+                active();
+            })();
+            try { return await pending; }
+            finally { pending = null; }
+        },
+        close() {
+            invalidate();
+            owner?.signal?.removeEventListener('abort', invalidate);
+        },
+    };
+}
+
+function watchDynamicNavigation(bot, movements, recovery, suspend = () => {}, restore = () => {}) {
     const owner = operationContext() ?? getActionContext(bot);
     let ownedGoal;
     let interrupted;
@@ -3073,7 +3119,7 @@ function watchDynamicNavigation(bot, movements, suspend = () => {}, restore = ()
         if (bot.pathfinder.goal === ownedGoal) bot.pathfinder.setGoal(null);
     };
     const setGoal = goal => {
-        if (isActionCancelled(bot, owner)) return;
+        recovery.active();
         ownedGoal = goal;
         bot.pathfinder.setMovements(movements);
         bot.pathfinder.setGoal(goal, true);
@@ -3099,7 +3145,9 @@ function watchDynamicNavigation(bot, movements, suspend = () => {}, restore = ()
     owner?.signal?.addEventListener('abort', stop, { once: true });
     return {
         setGoal,
+        recover: (goal, hazard = null) => recovery.run(goal, movements, hazard),
         async resume() {
+            recovery.active();
             if (editError) {
                 const error = editError;
                 editError = null;
@@ -3114,9 +3162,7 @@ function watchDynamicNavigation(bot, movements, suspend = () => {}, restore = ()
                 await observeSubmersion(bot, () => interrupted || bot.pathfinder.goal !== ownedGoal || isActionCancelled(bot, owner));
             }
             if (!interrupted) return false;
-            await recoverInterruptedNavigation(bot, ownedGoal, movements, interrupted);
-            if (isActionCancelled(bot, owner)) return false;
-            await restore();
+            await recovery.run(ownedGoal, movements, interrupted, restore);
             if (ownedGoal.isValid?.() !== false) setGoal(ownedGoal);
             interrupted = null;
             return true;
@@ -3168,11 +3214,12 @@ function hasUnconfirmedNavigationCell(bot, attempts) {
 async function navigate(bot, goal, { movementOverride = null, positionRoute = null, continuous = null } = {}) {
     if (navigationOwners.has(bot)) throw navigationFailure('runtime_error', 'Another navigation already owns this pathfinder.');
     navigationOwners.add(bot);
+    const recovery = navigationRecovery(bot);
     try {
         const run = async () => {
-            if (!continuous) return runStaticNavigation(bot, goal, movementOverride, positionRoute);
+            if (!continuous) return runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery);
             return trackNavigationSegment(bot, async () => {
-                const watch = watchDynamicNavigation(bot, movementOverride, continuous.suspend, continuous.restore);
+                const watch = watchDynamicNavigation(bot, movementOverride, recovery, continuous.suspend, continuous.restore);
                 try { return await continuous.run(watch); }
                 finally { watch.close(); }
             });
@@ -3183,19 +3230,18 @@ async function navigate(bot, goal, { movementOverride = null, positionRoute = nu
         return await runWithNavigationPolicy(bot, { allowDig: movements.canDig === true,
             scaffold: scaffoldBlocks.length ? 'leave' : 'forbid', scaffoldBlocks }, run);
     } finally {
+        recovery.close();
         navigationOwners.delete(bot);
     }
 }
 
-async function runStaticNavigation(bot, goal, movementOverride, positionRoute) {
+async function runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery) {
     const owner = operationContext() ?? getActionContext(bot);
     const startedAt = Date.now();
     const deadline = startedAt + REACH_POSITION_MAX_DURATION_MS;
     const digMark = routeDigMark(bot);
     const active = () => {
-        if (isActionCancelled(bot, owner)) {
-            throw Object.assign(new Error('Navigation cancelled.'), { name: 'ReachCancelledError' });
-        }
+        recovery.active();
         if (Date.now() >= deadline) throw navigationFailure('search_limit', 'Navigation exceeded its 180-second budget.');
     };
     const previousMovements = bot.pathfinder.movements;
@@ -3218,8 +3264,7 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute) {
     const recover = async hazard => {
         const kind = observedHazard(bot);
         const before = kind && hazardEvidence(bot, kind);
-        if (hazard) await recoverInterruptedNavigation(bot, goal, movements, hazard);
-        else await escapeHazard(bot, movements, goal);
+        await recovery.run(goal, movements, hazard);
         active();
         if (positionRoute && kind === 'water') {
             // An interaction target is reached from beside it, so its own water does not decide the egress.
@@ -4780,59 +4825,60 @@ export async function followPlayer(bot, username, distance=4) {
     const run = async hazardWatch => {
         const followGoal = new pf.goals.GoalFollow(player, distance);
         const owner = operationContext() ?? getActionContext(bot);
-        await awaitNavigationLanding(bot);
-        await escapeHazard(bot, move, followGoal);
-        if (isActionCancelled(bot, owner)) return false;
-        let doorCheckInterval = navigationPolicy() || operationContext()?.nativeNavigationNoEdits
-            ? null : startDoorInterval(bot);
-
-        hazardWatch.setGoal(followGoal);
-        log(bot, `You are now actively following player ${username}.`);
-
+        let doorCheckInterval = null;
         try {
-        while (!isActionCancelled(bot, owner)) {
-            await new Promise(resolve => setTimeout(resolve, 250));
-            await hazardWatch.resume();
-            if (isActionCancelled(bot, owner)) break;
-            // in cheat mode, if the distance is too far, teleport to the player
-            const distance_from_player = bot.entity.position.distanceTo(player.position);
+            await awaitNavigationLanding(bot);
+            await hazardWatch.recover(followGoal);
+            if (isActionCancelled(bot, owner)) return false;
+            doorCheckInterval = navigationPolicy() || operationContext()?.nativeNavigationNoEdits
+                ? null : startDoorInterval(bot);
 
-            const teleport_distance = 100;
-            const ignore_modes_distance = 30;
-            const nearby_distance = distance + 2;
+            hazardWatch.setGoal(followGoal);
+            log(bot, `You are now actively following player ${username}.`);
 
-            if (distance_from_player > teleport_distance && bot.modes.isOn('cheat')) {
-                // teleport with cheat mode
-                await goToPlayer(bot, username);
-            }
-            else if (distance_from_player > ignore_modes_distance) {
-                // these modes slow down the bot, and we want to catch up
-                bot.modes.pause('item_collecting');
-                bot.modes.pause('hunting');
-                bot.modes.pause('torch_placing');
-            }
-            else if (distance_from_player <= ignore_modes_distance) {
-                bot.modes.unpause('item_collecting');
-                bot.modes.unpause('hunting');
-                bot.modes.unpause('torch_placing');
-            }
+            while (!isActionCancelled(bot, owner)) {
+                await new Promise(resolve => setTimeout(resolve, 250));
+                await hazardWatch.resume();
+                if (isActionCancelled(bot, owner)) break;
+                // in cheat mode, if the distance is too far, teleport to the player
+                const distance_from_player = bot.entity.position.distanceTo(player.position);
 
-            if (distance_from_player <= nearby_distance) {
-                clearInterval(doorCheckInterval);
-                doorCheckInterval = null;
-                bot.modes.pause('elbow_room');
-            }
-            else {
-                if (!doorCheckInterval) {
-                doorCheckInterval = navigationPolicy() || operationContext()?.nativeNavigationNoEdits
-                    ? null : startDoorInterval(bot);
+                const teleport_distance = 100;
+                const ignore_modes_distance = 30;
+                const nearby_distance = distance + 2;
+
+                if (distance_from_player > teleport_distance && bot.modes.isOn('cheat')) {
+                    // teleport with cheat mode
+                    await goToPlayer(bot, username);
                 }
-                bot.modes.unpause('elbow_room');
+                else if (distance_from_player > ignore_modes_distance) {
+                    // these modes slow down the bot, and we want to catch up
+                    bot.modes.pause('item_collecting');
+                    bot.modes.pause('hunting');
+                    bot.modes.pause('torch_placing');
+                }
+                else if (distance_from_player <= ignore_modes_distance) {
+                    bot.modes.unpause('item_collecting');
+                    bot.modes.unpause('hunting');
+                    bot.modes.unpause('torch_placing');
+                }
+
+                if (distance_from_player <= nearby_distance) {
+                    clearInterval(doorCheckInterval);
+                    doorCheckInterval = null;
+                    bot.modes.pause('elbow_room');
+                }
+                else {
+                    if (!doorCheckInterval) {
+                        doorCheckInterval = navigationPolicy() || operationContext()?.nativeNavigationNoEdits
+                            ? null : startDoorInterval(bot);
+                    }
+                    bot.modes.unpause('elbow_room');
+                }
             }
-        }
-        return failSkill(bot, 'cancelled', 'Following was cancelled.', { status: 'cancelled' });
+            return failSkill(bot, 'cancelled', 'Following was cancelled.', { status: 'cancelled' });
         } catch (error) {
-            if (isActionCancelled(bot, owner)) return failSkill(bot, 'cancelled', 'Following was cancelled.', { status: 'cancelled' });
+            if (error.name === 'ReachCancelledError' || isActionCancelled(bot, owner)) return failSkill(bot, 'cancelled', 'Following was cancelled.', { status: 'cancelled' });
             return failSkill(bot, error.navigation?.code ?? 'runtime_error', error.message, { navigation: error.navigation });
         } finally {
             clearInterval(doorCheckInterval);
@@ -4941,7 +4987,7 @@ export async function avoidEnemies(bot, distance=16) {
                         const p = enemy.position;
                         return new pf.goals.GoalInvert(new pf.goals.GoalNear(p.x, p.y, p.z, distance + 1));
                     }));
-                    if (key === null) await escapeHazard(bot, movement, goal);
+                    if (key === null) await hazardWatch.recover(goal);
                     if (isActionCancelled(bot, owner)) return false;
                     hazardWatch.setGoal(goal);
                     key = nextKey;
@@ -4950,7 +4996,7 @@ export async function avoidEnemies(bot, distance=16) {
             }
             return false;
         } catch (error) {
-            if (isActionCancelled(bot, owner)) return false;
+            if (error.name === 'ReachCancelledError' || isActionCancelled(bot, owner)) return false;
             return failSkill(bot, error.navigation?.code ?? 'runtime_error', error.message, { navigation: error.navigation });
         } finally {
             bot.removeListener('path_update', onPath);

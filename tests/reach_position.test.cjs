@@ -1364,6 +1364,34 @@ async function main() {
         { x: 0, y: 64, z: 0, name: 'water' }, { x: 0, y: 65, z: 0, name: 'water' },
       ]
       const roof = { x: 0, y: 66, z: 0, name: 'stone' }
+      {
+        const bot = makeBot({ hazards: [
+          { x: 3, y: 64, z: 0, name: 'water' }, { x: 3, y: 65, z: 0, name: 'water' },
+        ] })
+        let normalStarts = 0, egressStarts = 0
+        bot.pathfinder.goto = async function (goal) {
+          this.goal = goal
+          if (goal.observedEscape) {
+            egressStarts++
+            bot.entity.position = new Vec3(.5, 64, .5)
+            bot.entity.onGround = true
+            bot.emit('physicsTick'); bot.emit('physicsTick')
+            return
+          }
+          normalStarts++
+          if (normalStarts === 1) {
+            bot.entity.position = new Vec3(3.5, 64.2, .5)
+            bot.emit('physicsTick')
+            bot.oxygenLevel = 18
+            bot.emit('physicsTick')
+            throw Object.assign(new Error('goal changed for egress'), { name: 'GoalChanged' })
+          }
+          bot.entity.position = new Vec3(4.5, 64, .5)
+        }
+        assert.equal(await skills.goToGoal(bot, new pathfinder.goals.GoalBlock(4, 64, 0)), true)
+        assert.equal(egressStarts, 1, 'one interrupted static movement runs one egress')
+        assert.equal(normalStarts, 2, 'static movement resumes after the egress')
+      }
       const sideExit = makeBot({ hazards: waterColumn, solidBlocks: [roof] })
       sideExit.entity.onGround = false
       const egressEvents = []
@@ -1426,12 +1454,49 @@ async function main() {
       }
       await assert.rejects(() => skills.escapeHazard(searchLimit), error => error.navigation?.code === 'search_limit')
 
+      const failedStatic = makeBot({ hazards: waterColumn })
+      let resumedStatic = 0
+      failedStatic.pathfinder.goto = async goal => {
+        if (!goal.observedEscape) { resumedStatic++; return }
+        throw Object.assign(new Error('Path search timed out'), { name: 'Timeout' })
+      }
+      await assert.rejects(() => skills.goToGoal(failedStatic, new pathfinder.goals.GoalBlock(4, 64, 0)),
+        error => error.navigation?.code === 'search_limit', 'static movement keeps the egress failure code')
+      assert.equal(resumedStatic, 0, 'failed egress never resumes static movement')
+
       const cancelledWater = makeBot({ hazards: waterColumn, solidBlocks: [roof], navigationDelay: 100 })
       const pendingEscape = skills.escapeHazard(cancelledWater)
       cancelledWater.interrupt_code = true
       await assert.rejects(pendingEscape, error => error.name === 'ReachCancelledError')
       assert.equal(cancelledWater.testState.edits.length, 0)
       assert.equal(cancelledWater.pathfinder.movements.original, true, 'cancellation restores movement policy')
+
+      for (const cause of ['user', 'new-instruction', 'mode', 'death']) {
+        const bot = makeBot({ hazards: waterColumn, solidBlocks: [roof] })
+        const controller = new AbortController()
+        bot.getActionCancellationContext = () => ({ signal: controller.signal })
+        let release, started = false, normalStarts = 0
+        bot.pathfinder.goto = async function (goal) {
+          if (!goal.observedEscape) { normalStarts++; return }
+          this.goal = goal
+          started = true
+          await new Promise(resolve => { release = resolve })
+          // The pathfinder fork rejects an active goto on death.
+          if (cause === 'death') throw Object.assign(new Error('Bot died'), { name: 'BotStopped' })
+          bot.entity.position = new Vec3(2.5, 64, .5)
+          bot.emit('physicsTick'); bot.emit('physicsTick')
+        }
+        const move = skills.goToGoal(bot, new pathfinder.goals.GoalBlock(4, 64, 0))
+        const until = Date.now() + 3000
+        while (!started && Date.now() < until) await delay(10)
+        assert.equal(started, true, `${cause}: static recovery started`)
+        // agent.js stops the running action on death, which aborts it like the other causes.
+        if (cause === 'death') bot.emit('death')
+        controller.abort(cause)
+        release()
+        await assert.rejects(move, error => error.name === 'ReachCancelledError', `${cause}: static recovery cancelled`)
+        assert.equal(normalStarts, 0, `${cause}: static route is not resumed by the old recovery`)
+      }
 
       {
         // Water froze around the head of a bot standing in it, leaving the eyes inside ice rather than

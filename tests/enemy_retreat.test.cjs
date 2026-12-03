@@ -62,6 +62,7 @@ async function main() {
     await setup(root)
     const world = await import(pathToFileURL(path.join(root, 'src/agent/library/world.js')))
     const skills = await import(pathToFileURL(path.join(root, 'src/agent/library/skills.js')))
+    const { createOperationContext, runOwnedOperation } = await import(pathToFileURL(path.join(root, 'src/agent/library/operation_context.js')))
     const boxed = makeBot({ enclosed: true }), zombie = enemy(2, 4.5)
     const pausedModes = []
     boxed.modes.pause = mode => pausedModes.push(mode)
@@ -338,6 +339,84 @@ async function main() {
       bot.entity.position = new Vec3(2.5, 64, .5)
       bot.emit('physicsTick'); await bot.modes.update()
       assert.equal(clears, 1, 'idle clears inputs again after returning to land')
+    }
+    // Exercise the same pending recovery against each action cancellation source.
+    for (const cause of ['success', 'failure', 'user', 'new-instruction', 'mode', 'death']) {
+      const bot = makeBot(), base = bot.blockAt, controls = new Map(), events = []
+      const controller = new AbortController()
+      bot.getActionCancellationContext = () => ({ signal: controller.signal })
+      bot.modes = { pause() {}, unpause() {}, isOn: () => false }
+      const player = { position: new Vec3(1.5, 64, .5) }
+      bot.players = { Steve: { entity: player } }
+      bot.oxygenLevel = 20
+      bot.setControlState = (key, value) => controls.set(key, value)
+      bot.getControlState = key => controls.get(key) === true
+      bot._mindcraftDiagnosticRecord = (type, detail) => events.push({ type, detail })
+      let underwater = false, fluid = 'water', releaseEscape, enteredEscape = false
+      bot.blockAt = p => {
+        if (!underwater || Math.floor(p.x) !== 0 || Math.floor(p.z) !== 0 || ![64, 65].includes(Math.floor(p.y))) return base(p)
+        const block = Block.fromStateId(registry.blocksByName[fluid].defaultState)
+        block.position = p.floored(); return block
+      }
+      bot.pathfinder.goto = async function (goal) {
+        assert.equal(typeof goal.observedEscape, 'function')
+        this.goal = goal
+        enteredEscape = true
+        await new Promise(resolve => { releaseEscape = resolve })
+        // The pathfinder fork rejects an active goto on death.
+        if (cause === 'death') throw Object.assign(new Error('Bot died'), { name: 'BotStopped' })
+        if (cause === 'failure') throw Object.assign(new Error('fixture search limit'), { name: 'Timeout' })
+        bot.entity.position = new Vec3(-2.5, 64, .5)
+        bot.emit('physicsTick'); bot.emit('physicsTick')
+      }
+      const until = async predicate => {
+        const end = Date.now() + 4000
+        while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.ok(predicate(), `follow did not reach expected state: ${cause}`)
+      }
+      const operation = cause === 'failure'
+        ? createOperationContext({ id: 'follow-failure', controller },
+          { bot, codexRuntime: { diagnosticRecorder: (type, detail) => events.push({ type, detail }) } }, { intentEpoch: 0 }) : null
+      const following = operation
+        ? runOwnedOperation(operation, () => skills.followPlayer(bot, 'Steve', 4))
+        : skills.followPlayer(bot, 'Steve', 4)
+      try {
+      await until(() => bot.installed.length === 1)
+      const followGoal = bot.installed[0]
+      assert.equal(followGoal.isEnd(bot.entity.position.floored()), true, 'follow waits in range')
+      player.position = new Vec3(8.5, 64, .5)
+      assert.equal(followGoal.hasChanged(), true, 'moving player refreshes the follow goal')
+      underwater = true
+      bot.entity.position.y = 64.2
+      bot.emit('physicsTick')
+      bot.oxygenLevel = 18
+      bot.emit('physicsTick')
+      await until(() => enteredEscape)
+      fluid = 'lava'
+      bot.emit('physicsTick')
+      fluid = 'water'
+      assert.equal(events.filter(event => event.type === 'hazard_egress_started').length, 1,
+        'a second hazard does not start a nested egress')
+      // agent.js stops the running action on death, which aborts it like the other causes.
+      if (cause === 'death') bot.emit('death')
+      if (!['success', 'failure'].includes(cause)) controller.abort(cause)
+      releaseEscape()
+      if (cause === 'success') {
+        await until(() => bot.installed.length === 2)
+        controller.abort('user')
+      }
+      assert.equal(await following, false)
+      if (cause === 'failure') {
+        const outcome = events.find(event => event.type === 'hazard_egress_finished')
+        assert.equal(outcome.detail.code, 'search_limit', 'egress failure keeps its code')
+        assert.equal(operation.calls[0].outcome.code, 'search_limit', 'the follow action reports the egress failure code')
+      }
+      assert.equal(bot.installed.length, cause === 'success' ? 2 : 1, `${cause}: no stale follow goal is installed`)
+      } finally {
+        controller.abort('fixture-cleanup')
+        releaseEscape?.()
+        await following
+      }
     }
     console.log('enemy retreat: real wall/scaffold and directional reachability, ranged sight, group escape, failure, progress, cancellation and imminent-threat retreat passed; submerged ceiling digging and eye-level water passed')
   } finally { await rm(root, { recursive: true, force: true }) }
