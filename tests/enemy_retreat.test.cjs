@@ -181,6 +181,7 @@ async function main() {
         assert.equal(typeof goal.observedEscape, 'function', 'self_preservation uses the shared escape goal')
         bot.entity.position = new Vec3(2.5, 64, 0.5)
         bot.entity.onGround = true
+        bot.emit('physicsTick'); bot.emit('physicsTick')
       }
       initModes({ ...modeAgent, bot, prompter: { getInitModes: () => ({ self_preservation: true, cowardice: false, self_defense: false,
         hunting: false, item_collecting: false, torch_placing: false, elbow_room: false, idle_staring: false, cheat: true }) },
@@ -202,6 +203,46 @@ async function main() {
     const surface = await submerged('air', { feetY: 64.5, column: { 64: 'water', 65: 'water' } })
     assert.equal(surface.reason, null, 'eyes above the surface do not start a dig')
     assert.ok(!surface.controls.includes('jump:true'), 'eyes above the surface do not need the swim-up jump')
+    {
+      const bot = makeBot(), base = bot.blockAt
+      bot.entity.position = new Vec3(.5, 64.2, .5)
+      bot.entity.onGround = false
+      let roof = false, jump = false, clears = 0
+      bot.blockAt = p => {
+        const y = Math.floor(p.y)
+        if (Math.floor(p.x) || Math.floor(p.z) || y < 64 || y > 66) return base(p)
+        const b = Block.fromStateId(registry.blocksByName[y < 66 ? 'water' : roof ? 'stone' : 'air'].defaultState)
+        b.position = p.floored(); return b
+      }
+      bot.oxygenLevel = 20
+      bot.setControlState = (key, value) => { if (key === 'jump') jump = value }
+      bot.getControlState = key => key === 'jump' && jump
+      bot.clearControlStates = () => { clears++; jump = false }
+      initModes({ ...modeAgent, bot, isIdle: () => true, prompter: { getInitModes: () => ({ self_preservation: true,
+        cowardice: false, self_defense: false, hunting: false, item_collecting: false, torch_placing: false,
+        elbow_room: false, idle_staring: false }) } })
+      bot.emit('physicsTick')
+      assert.equal(jump, true, 'water holds swim input')
+      assert.equal(skills.waterNeedsRecovery(bot), false, 'open water with steady oxygen does not trigger recovery')
+      bot.oxygenLevel = 18
+      assert.equal(skills.waterNeedsRecovery(bot), true, 'oxygen falling by two triggers recovery')
+      bot.oxygenLevel = -1
+      assert.equal(skills.waterNeedsRecovery(bot), true, 'unknown oxygen triggers recovery')
+      bot.oxygenLevel = 20; roof = true
+      assert.equal(skills.waterNeedsRecovery(bot), true, 'a lid triggers recovery before oxygen falls')
+      roof = false
+      bot.pathfinder.goal = {}; bot.pathfinder.movements = { allowSubmerged: true }
+      jump = false; bot.emit('physicsTick')
+      assert.equal(jump, false, 'intentional diving does not hold jump')
+      assert.equal(skills.waterNeedsRecovery(bot), false, 'intentional diving does not trigger water recovery')
+      bot.pathfinder.goal = null; bot.entity.position.y = 64.5
+      bot.emit('physicsTick'); await bot.modes.update()
+      assert.equal(clears, 0, 'idle preserves the navigation swim input')
+      assert.equal(jump, true)
+      bot.entity.position = new Vec3(2.5, 64, .5)
+      bot.emit('physicsTick'); await bot.modes.update()
+      assert.equal(clears, 1, 'idle clears inputs again after returning to land')
+    }
     console.log('enemy retreat: real wall/scaffold and directional reachability, ranged sight, group escape, failure, progress, cancellation and imminent-threat retreat passed; submerged ceiling digging and eye-level water passed')
   } finally { await rm(root, { recursive: true, force: true }) }
 }

@@ -2975,6 +2975,37 @@ function navigationGoalPosition(bot) {
 
 const navigationHazardMonitors = new WeakMap();
 const navigationOwners = new WeakSet();
+const surfaceSwimmers = new WeakMap();
+
+// Installed after pathfinder so its input is applied after the pathfinder's tick.
+export function initSurfaceSwimming(bot) {
+    if (surfaceSwimmers.has(bot)) return;
+    const state = { holding: false, oxygen: null };
+    surfaceSwimmers.set(bot, state);
+    bot.on?.('physicsTick', () => {
+        const oxygen = bot.oxygenLevel;
+        if (Number.isFinite(oxygen) && oxygen >= 0)
+            state.oxygen = Math.max(state.oxygen ?? oxygen, oxygen);
+        const intentionalDive = bot.pathfinder.goal && !bot.pathfinder.goal.observedEscape
+            && bot.pathfinder.movements?.allowSubmerged;
+        state.holding = !intentionalDive && (bot.entity?.isInWater === true
+            || isWaterFilled(bot.blockAt(bot.entity.position)));
+        if (state.holding) bot.setControlState('jump', true);
+    });
+}
+
+export function surfaceSwimmingHeld(bot) {
+    return surfaceSwimmers.get(bot)?.holding === true;
+}
+
+export function waterNeedsRecovery(bot) {
+    if (bot.pathfinder.goal && bot.pathfinder.movements?.allowSubmerged) return false;
+    const oxygen = bot.oxygenLevel;
+    if (!Number.isFinite(oxygen) || oxygen < 0) return true;
+    const peak = surfaceSwimmers.get(bot)?.oxygen ?? oxygen;
+    return peak - oxygen >= NAVIGATION_DROWNING_OXYGEN_DROP
+        || waterColumn(bot, bot.entity.position.floored()).blocked;
+}
 
 function watchNavigationHazard(bot, onHazard, { requireGoal = false } = {}) {
     let monitor = navigationHazardMonitors.get(bot);
@@ -4114,33 +4145,39 @@ function safeEscapeCell(feet, eye, support) {
     if (!feet || feet.boundingBox !== 'empty' || !eye || isWaterFilled(eye) || eye.boundingBox !== 'empty') return false;
     if ([feet, eye].some(block => LAVA_NAMES.has(block.name) || REACH_POSITION_CONTACT_EXIT_HAZARDS.has(block.name)
         || block.name === 'powder_snow')) return false;
-    return isWaterFilled(feet) || (!!support?.shapes?.length && !isWaterFilled(support)
-        && !REACH_POSITION_EXIT_HAZARDS.has(support.name) && !LAVA_NAMES.has(support.name));
+    return !!support?.shapes?.length && !isWaterFilled(support)
+        && !REACH_POSITION_EXIT_HAZARDS.has(support.name) && !LAVA_NAMES.has(support.name);
 }
 
-function observedEscape(bot) {
+function observedEscape(bot, kind) {
     if (observedHazard(bot)) return false;
     const position = bot.entity.position.floored();
     const eye = eyeLevelBlock(bot);
     const feet = bot.blockAt(position);
     const support = bot.blockAt(position.offset(0, -1, 0));
-    if (isWaterFilled(feet) || bot.entity.isInWater) return eye?.boundingBox === 'empty' && !isWaterFilled(eye);
+    if (isWaterFilled(feet) || bot.entity.isInWater)
+        return eye?.boundingBox === 'empty' && !isWaterFilled(eye)
+            && (kind !== 'water' || bot.getControlState?.('jump') === true
+                && Number.isFinite(bot.oxygenLevel) && bot.oxygenLevel >= 0);
     return safeEscapeCell(feet, eye, support) && bot.entity.onGround === true;
 }
 
 // Only a column that needs no digging is taken without comparing exits: confining the search to a
 // lidded column had the bot hand-digging stone until it drowned, beside an open shaft (mindcraft-qa
 // regress-underwater-exit). A lidded column competes on labor cost in the local search instead.
-function openWaterColumn(bot, start) {
+function waterColumn(bot, start) {
     const eye = eyeLevelBlock(bot);
-    if (!eye?.position || !isWaterFilled(eye)) return null;
+    if (!eye?.position || !isWaterFilled(eye)) return { y: null, blocked: false };
     for (let y = eye.position.y + 1; y <= start.y + NAVIGATION_RECOVERY_RADIUS; y++) {
         const block = bot.blockAt(new Vec3(start.x, y, start.z));
-        if (!block || REACH_POSITION_CONTACT_EXIT_HAZARDS.has(block.name) || LAVA_NAMES.has(block.name)) return null;
+        if (!block) return { y: null, blocked: false };
+        if (REACH_POSITION_CONTACT_EXIT_HAZARDS.has(block.name) || LAVA_NAMES.has(block.name)) return { y: null, blocked: true };
         if (isWaterFilled(block) && block.boundingBox === 'empty') continue;
-        return block.boundingBox === 'empty' ? y - Math.floor(bot.entity.eyeHeight ?? 1.62) : null;
+        return block.boundingBox === 'empty'
+            ? { y: y - Math.floor(bot.entity.eyeHeight ?? 1.62), blocked: false }
+            : { y: null, blocked: true };
     }
-    return null;
+    return { y: null, blocked: false };
 }
 
 function escapeMovements(bot, supplied, start, kind, scaffoldNames) {
@@ -4162,7 +4199,7 @@ function escapeMovements(bot, supplied, start, kind, scaffoldNames) {
     movements.navigationRecoveryKind = kind;
     const getNeighbors = movements.getNeighbors.bind(movements);
     const withinRadius = next => start.distanceSquared(next) <= NAVIGATION_RECOVERY_RADIUS ** 2;
-    const columnY = kind === 'water' ? openWaterColumn(bot, start) : null;
+    const columnY = kind === 'water' ? waterColumn(bot, start).y : null;
     movements.getNeighbors = node => {
         const neighbors = getNeighbors(node);
         if (columnY != null) return neighbors.filter(next =>
@@ -4239,7 +4276,24 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
     const { movements, columnY } = escapeMovements(bot, supplied, start, kind, scaffoldNames);
     const goal = new pf.goals.Goal();
     const eyeOffset = Math.floor(bot.entity.eyeHeight ?? 1.62);
-    goal.observedEscape = () => observedEscape(bot);
+    const SURFACE_ESCAPE_TICKS = 2;
+    const LAND_ESCAPE_TICKS = 2;
+    let stableTicks = 0;
+    let lastOxygen = null;
+    let lastMedium = null;
+    let stable = false;
+    const observeEscapeTick = () => {
+        const inWater = isWaterFilled(bot.blockAt(bot.entity.position)) || bot.entity.isInWater;
+        const medium = inWater ? 'water' : 'land';
+        const oxygen = bot.oxygenLevel;
+        const falling = inWater && lastOxygen !== null && Number.isFinite(oxygen) && oxygen < lastOxygen;
+        if (medium !== lastMedium) stableTicks = 0;
+        stableTicks = observedEscape(bot, kind) && !falling ? stableTicks + 1 : 0;
+        lastMedium = medium;
+        lastOxygen = Number.isFinite(oxygen) && oxygen >= 0 ? oxygen : null;
+        stable = stableTicks >= (inWater && kind === 'water' ? SURFACE_ESCAPE_TICKS : LAND_ESCAPE_TICKS);
+    };
+    goal.observedEscape = () => (kind !== 'water' || stable) && observedEscape(bot, kind);
     goal.isEnd = node => {
         if (!node.toBreak) return goal.observedEscape();
         if (columnY != null) return node.y >= columnY;
@@ -4250,7 +4304,11 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
         const support = node.toPlace.some(edit => !edit.useOne &&
             edit.x + edit.dx === below.x && edit.y + edit.dy === below.y && edit.z + edit.dz === below.z)
             ? { name: 'dirt', shapes: [[0, 0, 0, 1, 1, 1]] } : observed(below);
-        return safeEscapeCell(observed(feet), observed(feet.offset(0, eyeOffset, 0)), support);
+        const footBlock = observed(feet);
+        const eyeBlock = observed(feet.offset(0, eyeOffset, 0));
+        if (kind === 'water' && isWaterFilled(footBlock) && eyeBlock?.boundingBox === 'empty'
+            && !isWaterFilled(eyeBlock) && !REACH_POSITION_EXIT_HAZARDS.has(eyeBlock.name)) return true;
+        return safeEscapeCell(footBlock, eyeBlock, support);
     };
     // An unsatisfied escape needs at least one move, irrespective of direction.
     goal.heuristic = node => {
@@ -4263,6 +4321,7 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
     const previousMovements = bot.pathfinder.movements;
     const previousTimeout = bot.pathfinder.thinkTimeout;
     const releaseSwim = kind === 'water' || kind === 'lava' ? holdNavigationRecoverySwim(bot) : () => {};
+    if (kind === 'water') bot.on?.('physicsTick', observeEscapeTick);
     bot.pathfinder.thinkTimeout = NAVIGATION_RECOVERY_MAX_DURATION_MS;
     try {
         const policy = { allowDig: true, scaffold: 'leave', scaffoldBlocks: scaffoldNames };
@@ -4277,6 +4336,7 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
         error.navigation = { code: 'unsafe_state', phase: 'recovery', ...error.navigation, hazard: before, currentHazard: hazardEvidence(bot, kind) };
         throw error;
     } finally {
+        bot.removeListener?.('physicsTick', observeEscapeTick);
         releaseSwim();
         bot.pathfinder.thinkTimeout = previousTimeout;
         if (bot.pathfinder.movements === movements && previousMovements) bot.pathfinder.setMovements(previousMovements);
@@ -4309,7 +4369,8 @@ async function awaitNavigationLanding(bot) {
 function holdNavigationRecoverySwim(bot) {
     const hold = () => {
         const position = bot.entity?.position?.floored?.();
-        const landed = bot.entity?.onGround === true && position && !observedHazard(bot);
+        const landed = bot.entity?.onGround === true && position && !observedHazard(bot)
+            && !isWaterFilled(bot.blockAt(position)) && !bot.entity.isInWater;
         bot.setControlState?.('jump', !landed);
     };
     hold();

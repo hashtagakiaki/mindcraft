@@ -143,6 +143,7 @@ const modes_list = [
             const hazard = skills.observedHazard(bot);
             if (hazard === 'water') {
                 if (skills.ownsNavigationHazardRecovery(bot)) return;
+                if (!skills.waterNeedsRecovery(bot)) return;
                 execute(this, agent, () => skills.escapeHazard(bot), -1, modeDecision(this, bot, 'submerged'));
             }
             else if (hazard === 'suffocation') {
@@ -190,7 +191,7 @@ const modes_list = [
                     damageTaken: bot.lastDamageTaken }));
             }
             else if (agent.isIdle()) {
-                bot.clearControlStates(); // clear jump if not in danger or doing anything else
+                if (!skills.surfaceSwimmingHeld(bot)) bot.clearControlStates();
             }
         }
     },
@@ -594,6 +595,7 @@ class ModeController {
 
 export function initModes(agent) {
     _agent = agent;
+    skills.initSurfaceSwimming(agent.bot);
     // the mode controller is added to the bot object so it is accessible from anywhere the bot is used
     agent.bot.modes = new ModeController();
     lifeGenerations.set(agent.bot, 0);

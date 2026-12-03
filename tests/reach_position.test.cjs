@@ -102,6 +102,7 @@ function makeBot({ gap = [], wall = [], hazards = [], unknown = [], solidBlocks 
   bot.entity = { id: 1, position: new Vec3(0.5, startY, 0.5), onGround: true, eyeHeight: 1.62, effects: {}, velocity: { x: 0, z: 0 } }
   bot.waitForTicks = async count => { for (let tick = 0; tick < count; tick++) bot.emit('physicsTick') }
   bot.health = 20
+  bot.oxygenLevel = 20
   bot.entities = {}
   bot.world = world
   const loaded = (x, z) => x >= -8 && x <= loadedThroughX && z >= -4 && z <= 4
@@ -294,6 +295,7 @@ function makeBot({ gap = [], wall = [], hazards = [], unknown = [], solidBlocks 
       } else {
         bot.entity.onGround = true
       }
+      if (goal.observedEscape) { bot.emit('physicsTick'); bot.emit('physicsTick') }
       bot.emit('goal_reached', goal)
     },
   }
