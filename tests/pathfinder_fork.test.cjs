@@ -808,6 +808,41 @@ function testGenerationsEndOnChangeAndUnconfirmedScaffold () {
   }
 }
 
+async function testScaffoldDigClearsItsTarget () {
+  const { goals } = pathfinderFork()
+  const target = new Vec3(1, 63, 0)
+  for (const name of ['powder_snow', 'short_grass', 'air']) {
+    const names = new Map([['1,63,0', name === 'air' ? 'powder_snow' : name]])
+    const { bot, digs } = searchBot(names, new Vec3(0.5, 64, 0.5), { dirt: 1 })
+    bot.once('path_update', result => {
+      assert.equal(result.status, 'success')
+      assert.deepEqual(result.path[0].toBreak, [target], 'the route clears the cell reserved for the scaffold')
+      assert.equal(result.path[0].toPlace.length, 1)
+      if (name === 'air') names.set('1,63,0', 'air')
+    })
+    bot.pathfinder.setGoal(new goals.GoalBlock(1, 64, 0))
+    tickWithClock(bot, 1)
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(digs, name === 'air' ? [] : [target], `scaffold excavation with ${name} at execution`)
+    bot.pathfinder.setGoal(null)
+  }
+}
+
+function testPowderSnowPassageNeedsDigging () {
+  const { goals } = pathfinderFork()
+  const target = new Vec3(1, 64, 0)
+  const { bot } = searchBot(new Map([['1,64,0', 'powder_snow']]), new Vec3(0.5, 64, 0.5))
+  const movements = bot.pathfinder.movements
+  const goal = new goals.GoalBlock(target.x, target.y, target.z)
+  const search = () => bot.pathfinder.getPathFromTo(movements, bot.entity.position, goal,
+    { tickTimeout: 1000, searchRadius: 6 }).next().value.result
+  const route = search()
+  assert.equal(route.status, 'success')
+  assert.deepEqual(route.path[0].toBreak, [target])
+  movements.canDig = false
+  assert.equal(search().status, 'noPath')
+}
+
 // An exhausted search reports whether the cost cap dropped any neighbor: only an uncapped exhaustion
 // shows that the loaded terrain holds no route.
 function testCostCappedExhaustion () {
@@ -838,6 +873,8 @@ async function main () {
   testLiquidDropLimitAppliesToBothDirections()
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
+  await testScaffoldDigClearsItsTarget()
+  testPowderSnowPassageNeedsDigging()
   testCostCappedExhaustion()
   await testLongSearchCountsTrimmedNodes()
   await testGotoContract()

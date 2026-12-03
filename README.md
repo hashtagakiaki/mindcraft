@@ -214,6 +214,7 @@ pathfinderは `src/vendor/mineflayer-pathfinder/` のfork（mineflayer-pathfinde
 - つた・はしご: 全探索で同じ高さのまま登れるブロックへ入る移動にコスト2を加え（A*で適用するので他pluginのMovementsにも効く）、実行中は登れるブロック内で次ノードが上にない場合にジャンプ入力を、空中で次ノードより0.5ブロックを超えて上にずれた場合は前進・ダッシュ入力も解除する。接地中は下りの次ノードまで進む必要があるため前進を止めない。予定された登りは変えない（`lib/climbable.js`、旧 `climbable_navigation.js`）。
 - `goto` は観測した結果だけで終わる。noPath・残り経路のないtimeout・goalを満たさない空のsuccess経路・botの切断/死亡で失敗して自分のgoalを解除し、別goalのgoal_reachedや空のpartial経路では終わらない（`lib/goto.js`、旧mining_syncの契約）。
 - 経路上の装備・採掘・設置の失敗を握りつぶさず `path_edit_error` を出し、`goto` は元のエラーで失敗する。装備失敗で装備ロックと設置中状態が残り続ける問題も解消した（旧 `navigateWithEditErrors`）。
+- 既定のMovementsは粉雪を歩ける空間から外し、経路方針が許す場合は掘削候補にする。足場を置くマスの掘削は、そのマスが設置可能になった場合にだけ省略する。危険脱出でも掘削を確定してから足場を置く。設置先が粉雪などで埋まっていれば、設置要求を送る前に失敗理由を返す。
 - `GoalLookAtBlock` の到達距離の事前判定を、目の位置からブロック中心までで行う（正確な到達は従来どおり目からのraycastで判定）。upstreamは足元とブロックの1.6上の点を比べていたため、頭上3ブロックの原木を届かないと判定し、`collectBlock` がその場で掘れる幹の上部に経路探索の時間切れを5回繰り返した（2026-11-21のmindcraft-qa、obstacle-recovery）。
 - parkourは、跳び越す隙間の下に `maxDropDown`（4ブロック）以内の足場も液体もなければ計画しない。upstreamは隙間の深さを見ないため、裂け目の上の4ブロックの跳躍に失敗してy69からy0まで落下死した（2026-11-21のmindcraft-qa、obstacle-recovery）。浅い穴の跳躍と、足場を置いて渡る経路は従来どおり。
 - 経路の停止（`fullStop`）で位置を列の中央へ寄せるのは、接地中なら移動先の列の下にブロックがある場合だけにする（`lib/recenter.js`）。upstreamは0.2ブロック以上ずれていれば無条件に寄せるため、足場を置きながらしゃがんで縁から身を乗り出した状態で経路がリセットされると、botを空中の列の中央へ動かして裂け目へ落とした（2026-11-21のmindcraft-qa、obstacle-recoveryで同じ経緯の転落死を3回観測）。

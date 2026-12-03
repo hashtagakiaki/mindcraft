@@ -168,10 +168,10 @@ export async function placeAndConfirmNavigationScaffold(bot, position, blockName
         await previousPlacement;
         if (navigationCancelled(bot)) throw placementNotAttempted('Action cancelled before the next navigation edit.');
         const currentTarget = bot.blockAt(position);
-        const targetWater = currentTarget && bot.pathfinder?.isWaterFilled?.(currentTarget) === true;
+        const targetWater = currentTarget?.boundingBox === 'empty' && bot.pathfinder?.isWaterFilled?.(currentTarget) === true;
         const replaceables = bot.pathfinder?.movements?.replaceables;
         const targetReplaceable = currentTarget && (currentTarget.type === 0 || replaceables?.has?.(currentTarget.type) ||
-            currentTarget.boundingBox === 'empty' || targetWater);
+            targetWater);
         if (!targetReplaceable) {
             throw placementNotAttempted(`Scaffold target ${key} is no longer replaceable.`);
         }

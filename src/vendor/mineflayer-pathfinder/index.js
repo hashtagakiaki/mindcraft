@@ -579,13 +579,14 @@ function inject (bot) {
     if (digging || nextPoint.toBreak.length > 0) {
       if (!digging && (bot.entity.onGround || bot.entity.isInWater)) {
         const b = nextPoint.toBreak.shift()
-        // autonomy fork: a search that started before a dig finished can
-        // return that block in toBreak. It no longer blocks the move, so skip
-        // it instead of digging air (mining sync rejects that and the route
-        // failed while chasing a dropped item).
-        if (stateMovements.getBlock(new Vec3(b.x, b.y, b.z), 0, 0, 0).safe) return
+        const position = new Vec3(b.x, b.y, b.z)
+        const current = stateMovements.getBlock(position, 0, 0, 0)
+        // A stale dig can be skipped once its cell is clear for the intended
+        // operation. Traversable blocks can still occupy a scaffold target.
+        if (current.safe && (current.replaceable || !nextPoint.toPlace.some(edit => !edit.useOne &&
+          edit.x + edit.dx === b.x && edit.y + edit.dy === b.y && edit.z + edit.dz === b.z))) return
         digging = true
-        const block = bot.blockAt(new Vec3(b.x, b.y, b.z), false)
+        const block = bot.blockAt(position, false)
         const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0)
         const submergedDig = bot.entity.isInWater || Movements.isWaterFilled(bot.blockAt(eye))
         const resolveInteraction = bot.pathfinder.resolveBlockInteraction

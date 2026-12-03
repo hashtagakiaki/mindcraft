@@ -59,6 +59,7 @@ class Movements {
     this.blocksToAvoid.add(registry.blocksByName.fire.id)
     if (registry.blocksByName.cobweb) this.blocksToAvoid.add(registry.blocksByName.cobweb.id)
     if (registry.blocksByName.web) this.blocksToAvoid.add(registry.blocksByName.web.id)
+    if (registry.blocksByName.powder_snow) this.blocksToAvoid.add(registry.blocksByName.powder_snow.id)
     
     // Only avoid lava if bot is not currently in lava
     // Check if bot.entity exists and is initialized

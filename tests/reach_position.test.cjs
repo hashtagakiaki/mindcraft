@@ -1044,6 +1044,15 @@ async function main() {
         { kind: 'place', point: { x: 1.5, y: 64, z: 0.5 } },
       ], 'the ordinary navigation wrapper prepares the same support face as reachPosition')
 
+      const occupiedScaffoldBot = makeBot({ hazards: [{ x: 1, y: 64, z: 0, name: 'powder_snow' }] })
+      await assert.rejects(() => runWithNavigationPolicy(occupiedScaffoldBot,
+        { allowDig: true, scaffold: 'leave', scaffoldBlocks: ['dirt'] },
+        () => trackNavigationSegment(occupiedScaffoldBot, async () => {
+          await occupiedScaffoldBot.equip(occupiedScaffoldBot.inventory.items().find(item => item.name === 'dirt'))
+          await occupiedScaffoldBot.placeBlock(occupiedScaffoldBot.blockAt(new Vec3(1, 63, 0)), new Vec3(0, 1, 0))
+        })), /Scaffold target 1,64,0 is no longer replaceable/)
+      assert.equal(occupiedScaffoldBot.testState.placementAttempts, 0)
+
       const earlyNoPathBot = makeBot()
       earlyNoPathBot.testState.placementDelay = 80
       await assert.rejects(() => runWithNavigationPolicy(earlyNoPathBot,
