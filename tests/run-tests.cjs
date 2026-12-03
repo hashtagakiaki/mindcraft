@@ -3,11 +3,12 @@
 const assert = require('node:assert/strict')
 const { execFileSync, spawn } = require('node:child_process')
 const { closeSync, mkdtempSync, openSync, readFileSync, rmSync } = require('node:fs')
-const { mkdtemp, mkdir, readFile, rm, writeFile } = require('node:fs/promises')
+const { mkdtemp, mkdir, readFile, rm, symlink, writeFile } = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { withAcceleratedClock } = require('./accelerated_clock.cjs')
+const { moduleRoot } = require('./dependency_root.cjs')
 
 const repo = path.resolve(__dirname, '..')
 const node = process.execPath
@@ -158,6 +159,9 @@ export default function Vec3(x, y, z) {
 
 async function setupNavigationFixture(root) {
   await write(root, 'package.json', '{"type":"module"}')
+  // Combat strikes keep mineflayer-pvp's attack timing.
+  await mkdir(path.join(root, 'node_modules'), { recursive: true })
+  await symlink(path.join(moduleRoot(), 'mineflayer-pvp'), path.join(root, 'node_modules/mineflayer-pvp'))
   await write(root, 'settings.js', 'export default { block_place_delay: 0 };')
   await write(root, 'src/agent/library/skills.js', await readFile(path.join(repo, 'src/agent/library/skills.js')))
   await write(root, 'src/agent/library/block_interaction.js', await readFile(path.join(repo, 'src/agent/library/block_interaction.js')))

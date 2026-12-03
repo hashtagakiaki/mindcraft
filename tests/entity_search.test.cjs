@@ -41,12 +41,12 @@ function makeBot(mobs, { onAttack } = {}) {
     return b
   }
   bot.equip = async item => { bot.heldItem = item }
-  bot.pathfinder = { async getPathTo() { return { status: 'success' } }, setMovements() {}, setGoal(goal) { this.goal = goal }, async goto() {}, stop() {} }
-  bot.pvp = {
-    meleeAttackRate: { getTicks() { return 5 } },
-    attack(entity) { this.target = entity; bot.attacked = entity; bot.pathfinder.setGoal({ pluginFollow: entity.id }); onAttack?.(entity, bot) },
-    stop() {}, forceStop() { this.target = null; bot.pathfinder.setGoal(null) },
-  }
+  // A combat goal brings the bot next to the followed entity.
+  bot.pathfinder = { async getPathTo() { return { status: 'success' } }, setMovements() {}, async goto() {}, stop() {},
+    setGoal(goal) { this.goal = goal; if (goal?.entity) bot.entity.position = goal.entity.position.offset(-1, 0, 0) } }
+  bot.getEquipmentDestSlot = slot => ({ hand: 36, 'off-hand': 45 })[slot]
+  bot.lookAt = async () => {}
+  bot.attack = async entity => { bot.attacked = entity; onAttack?.(entity, bot) }
   return bot
 }
 const mob = (id, name, x) => ({ id, name, type: 'hostile', height: 1.8, position: new Vec3(x, 64, .5) })

@@ -418,7 +418,73 @@ async function main() {
         await following
       }
     }
-    console.log('enemy retreat: real wall/scaffold and directional reachability, ranged sight, group escape, failure, progress, cancellation and imminent-threat retreat passed; submerged ceiling digging and eye-level water passed')
+    // A hazard during combat: the strikes stop at once, the shared egress runs,
+    // and the fight then reinstalls its own goal and strikes again.
+    {
+      const bot = makeBot(), base = bot.blockAt, controls = new Map(), events = [], strikes = []
+      const zombie = enemy(30, 2.5)
+      bot.entities[30] = zombie
+      bot.nearestEntity = predicate => Object.values(bot.entities).find(predicate) ?? null
+      bot.oxygenLevel = 20
+      bot.inventory.slots = []
+      bot.getEquipmentDestSlot = slot => ({ hand: 36, 'off-hand': 45 })[slot]
+      bot.equip = async () => {}
+      bot.lookAt = async () => {}
+      bot.deactivateItem = () => {}
+      let underwater = false, escaping = false, releaseEscape
+      bot.attack = async target => {
+        strikes.push({ escaping, x: bot.entity.position.x })
+        if (bot.entity.position.x < 0) { bot.emit('entityDead', target); delete bot.entities[30] }
+      }
+      bot.blockAt = p => {
+        if (!underwater || Math.floor(p.x) !== 0 || Math.floor(p.z) !== 0 || ![64, 65].includes(Math.floor(p.y))) return base(p)
+        const block = Block.fromStateId(registry.blocksByName.water.defaultState)
+        block.position = p.floored(); return block
+      }
+      bot.setControlState = (key, value) => controls.set(key, value)
+      bot.getControlState = key => controls.get(key) === true
+      bot._mindcraftDiagnosticRecord = (type, detail) => events.push({ type, detail })
+      bot.pathfinder.goto = async function (goal) {
+        assert.equal(typeof goal.observedEscape, 'function')
+        this.goal = goal
+        escaping = true
+        await new Promise(resolve => { releaseEscape = resolve })
+        underwater = false
+        bot.entity.position = new Vec3(-2.5, 64, .5)
+        bot.emit('physicsTick'); bot.emit('physicsTick')
+        escaping = false
+      }
+      const until = async (predicate, label) => {
+        const end = Date.now() + 4000
+        while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.ok(predicate(), label)
+      }
+      const fight = skills.defendSelf(bot, 8)
+      try {
+        await until(() => bot.installed.length === 1 && strikes.length === 1, 'the fight installs its goal and strikes')
+        const combatGoal = bot.installed[0]
+        underwater = true
+        bot.entity.position.y = 64.2
+        bot.emit('physicsTick')
+        bot.oxygenLevel = 18
+        bot.emit('physicsTick')
+        await until(() => escaping, 'the egress starts')
+        await new Promise(resolve => setTimeout(resolve, 400))
+        assert.equal(strikes.length, 1, 'no strike while the egress runs')
+        zombie.position = new Vec3(-1.5, 64, .5)
+        releaseEscape()
+        assert.equal(await fight, true, bot.output)
+        assert.ok(events.some(event => event.type === 'hazard_egress_finished' && event.detail.result === 'escaped'))
+        assert.equal(bot.installed[1], combatGoal, 'the fight resumes its own goal after the egress')
+        assert.deepEqual(strikes.map(strike => strike.escaping), [false, false], 'strikes resume after the egress')
+        assert.equal(bot.pathfinder.goal, null, 'the combat goal is cleared at the end')
+      } finally {
+        bot.interrupt_code = true
+        releaseEscape?.()
+        await fight
+      }
+    }
+    console.log('enemy retreat: real wall/scaffold and directional reachability, ranged sight, group escape, failure, progress, cancellation and imminent-threat retreat passed; combat egress and resume passed; submerged ceiling digging and eye-level water passed')
   } finally { await rm(root, { recursive: true, force: true }) }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

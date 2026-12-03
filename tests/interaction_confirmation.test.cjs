@@ -75,12 +75,7 @@ function makeBot(options = {}) {
     stop() {}
   }
   bot.tool = { async equipForBlock() { bot.heldItem = { type: 1, enchants: [] } } }
-  bot.pvp = {
-    meleeAttackRate: { getTicks() { return 5 } },
-    attack(entity) { this.target = entity; bot.pathfinder.setGoal({ pluginFollow: entity.id }); options.onAttack?.(entity, bot) },
-    stop() { bot.pvpStopCount = (bot.pvpStopCount || 0) + 1 },
-    forceStop() { this.target = null; bot.pathfinder.setGoal(null); bot.pvpStopCount = (bot.pvpStopCount || 0) + 1 }
-  }
+  bot.getEquipmentDestSlot = slot => ({ hand: 36, 'off-hand': 45 })[slot]
   bot.blockStates = new Map()
   if (options.blockStates) for (const [position, block] of options.blockStates) bot.blockStates.set(key(position), block)
   bot.blockAt = position => options.blockAt
@@ -99,7 +94,12 @@ function makeBot(options = {}) {
     bot.controlStates.push([state, enabled])
     if (enabled && options.interruptOnForward) bot.interrupt_code = true
   }
-  bot.attack = async entity => { bot.attacked = entity }
+  bot.attack = async entity => {
+    bot.attacked = entity
+    bot.strikes = (bot.strikes || 0) + 1
+    await options.onAttack?.(entity, bot)
+  }
+  bot.deactivateItem = () => {}
   bot.collectBlock = { async collect() {} }
   return bot
 }
@@ -278,7 +278,8 @@ async function main() {
       }
     })
     assert.equal(await skills.attackEntity(bot, target, true), mode === 'matching-dead', `${mode} kill result`)
-    assert.equal(bot.pvpStopCount, 1)
+    assert.equal(bot.strikes, 1, `${mode}: the fight strikes once before it ends`)
+    assert.equal(bot.pathfinder.goal, null, `${mode}: the combat goal is cleared`)
     assert.equal(bot.listenerCount('entityDead'), 0)
     assert.equal(bot.listenerCount('entityGone'), 0)
     assert.equal(Boolean(bot.output.includes('Successfully killed')), mode === 'matching-dead')
@@ -324,7 +325,7 @@ async function main() {
   assert.equal(movementSettings[0].canDig, false, 'combat route cannot dig')
   assert.equal(movementSettings[0].canPlaceOn, true, 'combat route can use owned scaffold inventory')
   assert.equal(movementSettings[0].allow1by1towers, false, 'combat route cannot create tall one-block pillars')
-  assert.equal(combat.pvp.movements, movementSettings[0], 'PVP pursuit uses the owned route policy too')
+  assert.ok(movementSettings.every(movement => movement === movementSettings[0]), 'every combat goal uses the owned route policy')
   assert.equal(combat.blockAt(scaffoldPosition).name, 'dirt', 'confirmed combat scaffold may remain')
   assert.deepEqual(equipped, ['iron_sword', 'dirt', 'iron_sword'], 'confirmed route scaffold restores the combat weapon')
   assert.deepEqual(combat.attackEquipment, ['iron_sword', 'iron_sword'], 'the next strike during the continuing fight uses the combat weapon')
@@ -360,7 +361,8 @@ async function main() {
   assert.equal(defending.followupStrikeWeapon, 'iron_sword', 'defendSelf re-equips before the next strike while combat continues')
 
   // A bare-handed defender starts attacking immediately, even if an opponent
-  // starts close or needs pursuit. Navigation belongs to the combat plugin.
+  // starts close or needs pursuit. The approach is the combat goal; there is
+  // no separate positioning before the first strike.
   for (const distance of [1.5, 5]) {
     const opponents = [21, 22].map(id => ({ id, name: 'zombie', type: 'hostile', position: makePosition(0, 0, distance) }))
     const engaged = []
@@ -373,43 +375,104 @@ async function main() {
         // Minecraft can retain a dying entity until its later removal packet.
       }
     })
-    defender.entity.position.distanceTo = () => distance
+    let reach = distance
+    defender.entity.position.distanceTo = () => reach
+    const setGoal = defender.pathfinder.setGoal
+    defender.pathfinder.setGoal = function (goal) {
+      setGoal.call(this, goal)
+      if (goal) reach = 1.5 // the pursuit closes in
+    }
     let positioningCalls = 0
     defender.pathfinder.goto = async () => { positioningCalls++; throw new Error('separate combat positioning') }
     assert.equal(await withAcceleratedClock(() => skills.defendSelf(defender)), true)
     assert.equal(positioningCalls, 0, 'defense must not wait for separate positioning before an attack')
     assert.deepEqual(engaged, opponents.map(enemy => enemy.id), 'finish each target before switching; no loot trip between targets')
-    assert.equal(defender.pvpStopCount, 2)
+    assert.equal(defender.pathfinder.goal, null, 'the combat goal is cleared')
     assert.equal(defender.listenerCount('entityDead'), 0)
     assert.equal(defender.listenerCount('entityGone'), 0)
   }
 
   for (const mode of ['gone', 'interrupt', 'attack-reject', 'disconnect']) {
     const enemy = { id: 23, name: 'zombie', type: 'hostile', position: makePosition(0, 0, 3) }
-    const defender = makeBot({ entities: [enemy] })
-    let stalePluginStop = false
-    defender.on('entityGone', gone => {
-      if (defender.pvp.target?.id === gone.id) stalePluginStop = true
-    })
-    defender.pvp.attack = async () => {
-      defender.pvp.target = enemy
+    const defender = makeBot({ entities: [enemy], onAttack() {
       if (mode === 'gone') { defender.emit('entityGone', enemy); defender.navigation.entities = [] }
       if (mode === 'interrupt') defender.interrupt_code = true
       if (mode === 'attack-reject') throw new Error('injected asynchronous attack rejection')
       if (mode === 'disconnect') defender.emit('end')
-    }
-    let stopped = false
-    defender.pvp.stop = () => { throw new Error('graceful PVP stop can wait five seconds at a reached goal') }
-    defender.pvp.forceStop = () => { stopped = true; defender.pvp.target = null }
+    } })
+    defender.on('entityGone', () => {})
     assert.equal(await skills.defendSelf(defender), false, `${mode} is not a confirmed defense`)
-    assert.equal(stopped, true, 'combat goal is cleared before the skill returns')
-    assert.equal(stalePluginStop, false, 'PVP cannot start a delayed stop after the owned target is lost')
+    assert.equal(defender.pathfinder.goal, null, 'combat goal is cleared before the skill returns')
+    if (mode === 'attack-reject') assert.match(defender.output, /Combat failed: injected asynchronous attack rejection/, 'a failed strike ends the fight with its error')
     assert.equal(defender.listenerCount('entityDead'), 0)
-    assert.equal(defender.listenerCount('entityGone'), 1, 'the unrelated plugin listener is preserved')
+    assert.equal(defender.listenerCount('entityGone'), 1, 'the unrelated listener is preserved')
     assert.equal(defender.listenerCount('end'), 0)
     assert.equal(defender.output.includes('Successfully defended'), false)
   }
 
+  // A strike still in flight when the fight ends belongs to an ended
+  // generation: when its aim resolves it neither swings nor raises the shield,
+  // and nothing from the fight stops or replaces the next movement's goal.
+  {
+    const enemy = { id: 24, name: 'zombie', type: 'hostile', position: makePosition(0, 0, 2) }
+    const defender = makeBot({ entities: [enemy] })
+    defender.inventory.slots = []
+    defender.inventory.slots[45] = { name: 'shield' }
+    const late = { lookAt: 0, shield: 0 }
+    let releaseAim
+    defender.lookAt = () => new Promise(resolve => {
+      late.lookAt++
+      releaseAim = resolve
+      // The target leaves while the aim is pending; the fight returns.
+      setImmediate(() => { defender.emit('entityGone', enemy); defender.navigation.entities = [] })
+    })
+    defender.activateItem = async () => { late.shield++ }
+    defender.deactivateItem = () => { late.shield++ }
+    assert.equal(await skills.defendSelf(defender), false)
+    const nextGoal = { next: true }
+    defender.pathfinder.setGoal(nextGoal)
+    releaseAim()
+    defender.emit('entityGone', enemy)
+    defender.emit('physicsTick')
+    await new Promise(resolve => realSetTimeout(resolve, 400))
+    assert.equal(late.lookAt, 1)
+    assert.equal(defender.strikes, undefined, 'the aim that resolved after the fight does not swing')
+    assert.equal(late.shield, 0, 'nor raise the shield')
+    assert.equal(defender.pathfinder.goal, nextGoal, 'the next movement keeps its goal')
+  }
+
+  // A held off-hand shield is lowered for each swing and raised after it, as
+  // mineflayer-pvp did, and lowered when the fight ends. The swings keep the
+  // weapon cadence, and the strikes never stop the pathfinder.
+  {
+    const enemy = { id: 25, name: 'zombie', position: makePosition(0, 0, 2) }
+    const sequence = []
+    const timers = []
+    const defender = makeBot({ entities: [enemy], onAttack(_enemy, bot) {
+      sequence.push(['attack', Date.now()])
+      // The target dies from elsewhere while the shield is up again.
+      if (bot.strikes === 2) timers.push(setTimeout(() => { bot.emit('entityDead', enemy); bot.navigation.entities = [] }, 200))
+    } })
+    defender.inventory.slots = []
+    defender.inventory.slots[45] = { name: 'shield' }
+    defender.lookAt = async () => { sequence.push(['look', Date.now()]) }
+    defender.activateItem = async offHand => { sequence.push([offHand === true ? 'raise' : 'activate-main', Date.now()]) }
+    defender.deactivateItem = () => { sequence.push(['lower', Date.now()]) }
+    const pathfinderCalls = []
+    for (const method of ['setGoal', 'setMovements', 'stop']) {
+      const original = defender.pathfinder[method]
+      defender.pathfinder[method] = function (...args) { pathfinderCalls.push(method); return original.apply(this, args) }
+    }
+    try { assert.equal(await skills.attackEntity(defender, enemy), true) }
+    finally { timers.forEach(clearTimeout) }
+    assert.deepEqual(sequence.map(([step]) => step), ['look', 'attack', 'raise', 'lower', 'look', 'attack', 'raise', 'lower'],
+      'shield down for each swing, up between swings, down when the fight ends')
+    const [first, second] = sequence.filter(([step]) => step === 'attack').map(([, at]) => at)
+    // Bare hand: 5-tick cooldown with a -2..+1 tick offset, then the shield raise and lowering.
+    assert.ok(second - first >= 3 * 50 + 150 + 100, `swings keep the weapon cadence (${second - first} ms)`)
+    assert.ok(pathfinderCalls.includes('setGoal'), 'the fight moves through its goal')
+    assert.ok(!pathfinderCalls.includes('stop'), 'nothing in the fight stops the pathfinder')
+  }
 
   const parentSlime = { id: 33, name: 'slime', type: 'hostile', position: makePosition(2, 0, 0) }
   const childSlime = { id: 34, name: 'slime', type: 'hostile', position: makePosition(2, 0, 0) }
@@ -445,10 +508,10 @@ async function main() {
     const recordGoal = defender.pathfinder.setGoal
     defender.pathfinder.setGoal = function (goal) {
       recordGoal.call(this, goal)
-      if (!goal || goal.pluginFollow) return
+      if (!goal) return
       goals.push(goal)
       if (goals.length === 2) {
-        events.stopsBeforeRetreat = defender.pvpStopCount
+        events.strikesAtRetreat = defender.strikes
         setTimeout(() => { creeper.metadata[16] = -1; events.fuseCancelled = Date.now() }, 300)
       }
     }
@@ -457,7 +520,7 @@ async function main() {
     assert.deepEqual([-1, 0, 1].map(x => goals[0].isEnd(node(x))), [false, true, false],
       'the strike position stays between the ignition distance and PVP attack range')
     assert.deepEqual([0, -5].map(x => goals[1].goals[0].isEnd(node(x))), [false, true], 'a lit fuse sends the bot past the cancel distance')
-    assert.equal(events.stopsBeforeRetreat, 1, 'striking stops before the retreat from a lit fuse')
+    assert.equal(events.strikesAtRetreat, 1, 'striking stops before the retreat from a lit fuse')
     assert.ok(events.secondAttack - events.fuseCancelled >= 200, 'the bot re-engages only after the fuse has drained')
     assert.equal(goals.length, 3, 'the strike position resumes after the fuse drains')
   }
@@ -468,10 +531,12 @@ async function main() {
   // distance now fails as no_progress.
   {
     const spider = { id: 463, name: 'spider', type: 'hostile', position: makePosition(2.7, 64.1, 12.7) }
-    const defender = makeBot({ entities: [spider], onAttack(_enemy, bot) {
-      setImmediate(() => bot.emit('path_update', { status: 'noPath', path: [{ x: -1, y: 66, z: 10 }] }))
-    } })
-    defender.pvp.attackRange = 3.5
+    const defender = makeBot({ entities: [spider] })
+    const setGoal = defender.pathfinder.setGoal
+    defender.pathfinder.setGoal = function (goal) {
+      setGoal.call(this, goal)
+      if (goal) setImmediate(() => defender.emit('path_update', { status: 'noPath', path: [{ x: -1, y: 66, z: 10 }] }))
+    }
     defender.entity.position.distanceTo = () => 4.34
     const operation = ownership.createOperationContext({ id: 'combat-stall', controller: new AbortController() }, { bot: defender }, { intentEpoch: 0 })
     const startedAt = Date.now()
@@ -482,12 +547,12 @@ async function main() {
       [false, 'no_progress', 'reach', 463, 4.34, 3.5, 'noPath'], 'a stalled defense names the target, distance and the missing reach')
     assert.match(result.reason, /no progress for 15 s against spider.*out of melee reach \(4\.34 > 3\.5 blocks\).*last path search: noPath/)
     assert.ok(realElapsed >= 100, 'the fight is given the full no-progress window')
-    assert.equal(defender.pvp.target, null, 'the combat goal is cleared')
-    for (const event of ['entityHurt', 'path_update', 'entityDead', 'attackedTarget']) assert.equal(defender.listenerCount(event), 0, `${event} listener removed`)
+    assert.equal(defender.strikes, undefined, 'nothing is struck out of reach')
+    assert.equal(defender.pathfinder.goal, null, 'the combat goal is cleared')
+    for (const event of ['entityHurt', 'path_update', 'entityDead']) assert.equal(defender.listenerCount(event), 0, `${event} listener removed`)
 
     const zombie = { id: 470, name: 'zombie', position: makePosition(1, 0, 0) }
     const striker = makeBot({ entities: [zombie] })
-    striker.pvp.attackRange = 3.5
     striker.entity.position.distanceTo = () => 2.5
     assert.equal(await settleWithin(withAcceleratedClock(() => skills.attackEntity(striker, zombie)), 5000, 'stalled attackEntity'), false)
     assert.match(striker.output, /no progress for 15 s against zombie: no target took damage and strikes within reach did not damage it/,
@@ -497,11 +562,14 @@ async function main() {
     // that keeps landing hits or approaching is not cut short.
     const hitTarget = { id: 471, name: 'zombie', type: 'hostile', position: makePosition(1, 0, 0) }
     const timers = []
-    const hitting = makeBot({ entities: [hitTarget], onAttack(enemy, bot) {
-      for (let hit = 1; hit <= 4; hit++) timers.push(setTimeout(() => bot.emit('entityHurt', enemy), hit * 12_000))
-      timers.push(setTimeout(() => { bot.emit('entityDead', enemy); bot.navigation.entities = [] }, 60_000))
-    } })
-    hitting.pvp.attackRange = 3.5
+    const hitting = makeBot({ entities: [hitTarget] })
+    hitting.pathfinder.setGoal = function (goal) {
+      if (goal && !this.goal && !timers.length) {
+        for (let hit = 1; hit <= 4; hit++) timers.push(setTimeout(() => hitting.emit('entityHurt', hitTarget), hit * 12_000))
+        timers.push(setTimeout(() => { hitting.emit('entityDead', hitTarget); hitting.navigation.entities = [] }, 60_000))
+      }
+      this.goal = goal
+    }
     hitting.entity.position.distanceTo = () => 3.6
     try {
       assert.equal(await settleWithin(withAcceleratedClock(() => skills.defendSelf(hitting)), 5000, 'hitting defendSelf'), true,
@@ -510,16 +578,19 @@ async function main() {
 
     const farTarget = { id: 472, name: 'cow', position: makePosition(40, 0, 0) }
     let farDistance = 40
-    const approaching = makeBot({ entities: [farTarget], onAttack(enemy, bot) {
-      const step = () => {
-        farDistance -= 1.2
-        if (farDistance > 3) return timers.push(setTimeout(step, 10_000))
-        bot.emit('entityDead', enemy)
-        bot.navigation.entities = []
+    const approaching = makeBot({ entities: [farTarget] })
+    approaching.pathfinder.setGoal = function (goal) {
+      if (goal && !this.goal) {
+        const step = () => {
+          farDistance -= 1.2
+          if (farDistance > 3) return timers.push(setTimeout(step, 10_000))
+          approaching.emit('entityDead', farTarget)
+          approaching.navigation.entities = []
+        }
+        timers.push(setTimeout(step, 10_000))
       }
-      timers.push(setTimeout(step, 10_000))
-    } })
-    approaching.pvp.attackRange = 3.5
+      this.goal = goal
+    }
     approaching.entity.position.distanceTo = () => farDistance
     try {
       assert.equal(await settleWithin(withAcceleratedClock(() => skills.attackEntity(approaching, farTarget)), 10000, 'approaching attackEntity'), true,

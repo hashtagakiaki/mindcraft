@@ -756,7 +756,6 @@ export class Agent {
         this.bot.stopDigging();
         this.bot.collectBlock.cancelTask();
         this.bot.pathfinder.setGoal(null);
-        this.bot.pvp.stop();
     }
 
     clearBotLogs() {

@@ -12,8 +12,6 @@ const ENCLOSING = /^(?:export\s+)?(?:async\s+)?function\s+(\w+)|^ {4}(?:async\s+
 const ALLOWED = {
   'library/skills.js': new Set([
     'watchDynamicNavigation', 'runStaticNavigation', 'runNavigationSegment',
-    // mineflayer-pvp still installs its own goal and movements; stage 2c replaces it.
-    'fightEntity',
   ]),
   // The policy scope records the goal its body set and clears it when the scope ends.
   'library/navigation_policy.js': new Set(['runWithNavigationPolicy']),
@@ -46,4 +44,16 @@ assert.deepEqual(outside, [], 'pathfinder goal/movements/search-time writes outs
 for (const name of ['runStaticNavigation', 'runNavigationSegment', 'watchDynamicNavigation']) {
   assert.ok(writers.some(writer => writer.relative === 'library/skills.js' && writer.enclosing === name), `${name} still owns its writes`)
 }
-console.log('navigation ownership: pathfinder writes stay in the navigation layer')
+// Combat moves through the navigation layer and strikes with its own part
+// (PLAN decision 2): the strike part never reads or writes the pathfinder, and
+// mineflayer-pvp's plugin, which set its own goal and stopped the pathfinder,
+// is neither loaded nor called.
+const skillsSource = readFileSync(path.join(agentRoot, 'library/skills.js'), 'utf8')
+const striker = /\nfunction meleeStriker\(bot, owner\) \{\n[\s\S]*?\n\}\n/.exec(skillsSource)
+assert.ok(striker, 'the melee strike part is found')
+assert.doesNotMatch(striker[0], /pathfinder/, 'the melee strike part does not touch the pathfinder')
+const pluginUses = [...sources(path.resolve(__dirname, '../src'))]
+  .filter(file => !file.includes(`${path.sep}vendor${path.sep}`))
+  .filter(file => /\.pvp\b|from ['"]mineflayer-pvp['"]/.test(readFileSync(file, 'utf8')))
+assert.deepEqual(pluginUses, [], 'mineflayer-pvp is not loaded as a plugin')
+console.log('navigation ownership: pathfinder writes stay in the navigation layer; combat strikes leave the pathfinder alone')

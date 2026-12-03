@@ -354,7 +354,7 @@ function makeMinimalAgent(Agent, stop, save) {
     bot: {
       output: '', interrupt_code: false,
       end() { events.ends++ },
-      chat() {}, emit() {}, pathfinder: { stop() {} }, pvp: { stop() {} },
+      chat() {}, emit() {}, pathfinder: { stop() {} },
       stopDigging() {}, collectBlock: { cancelTask() {} },
       modes: { flushBehaviorLog() { return '' } },
     },

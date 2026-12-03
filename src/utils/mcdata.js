@@ -3,7 +3,6 @@ import settings from '../agent/settings.js';
 import { createBot } from 'mineflayer';
 import prismarine_items from 'prismarine-item';
 import { pathfinder } from '../vendor/mineflayer-pathfinder/index.js';
-import { plugin as pvp } from 'mineflayer-pvp';
 import { plugin as collectblock } from 'mineflayer-collectblock';
 import { plugin as autoEat } from 'mineflayer-auto-eat';
 import plugin from 'mineflayer-armor-manager';
@@ -131,7 +130,6 @@ export function initBot(username) {
         client.pathfinder.resolveBlockInteraction = block => resolveBlockInteraction(client, block);
     });
     bot.loadPlugin(navigationEditGatePlugin);
-    bot.loadPlugin(pvp);
     bot.loadPlugin(collectblock);
     bot.loadPlugin(autoEat);
     bot.loadPlugin(armorManager); // auto equip armor

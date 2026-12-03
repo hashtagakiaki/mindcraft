@@ -30,7 +30,6 @@ function setupFixture(root) {
   for (const [name, source] of Object.entries({
     mineflayer: 'export const createBot = () => {};',
     'prismarine-item': 'export default () => class Item {};',
-    'mineflayer-pvp': 'export const plugin = () => {};',
     'mineflayer-collectblock': 'export const plugin = () => {};',
     'mineflayer-auto-eat': 'export const plugin = () => {};',
     'mineflayer-armor-manager': 'export default () => {};',

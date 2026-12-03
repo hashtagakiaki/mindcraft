@@ -113,7 +113,7 @@ const COMBAT_SETTLE_MS = 1500;
 // A creeper starts its fuse when its target is within 3 blocks (feet to feet)
 // and keeps swelling until the target is beyond 7 blocks or out of sight; the
 // fuse fills and drains one tick at a time over 30 ticks. Strike from just
-// outside the ignition distance, inside PVP's 3.5-block attack range, and
+// outside the ignition distance, inside the 3.5-block melee reach, and
 // retreat past the cancel distance until the fuse has drained.
 const CREEPER_STRIKE_MIN_DISTANCE = 3.2;
 const CREEPER_STRIKE_MAX_DISTANCE = 3.5;
@@ -165,6 +165,82 @@ function allRetreatGoals(goals) {
     // every negative inverted-goal heuristic and leaves search unguided.
     goal.heuristic = node => Math.max(...goals.map(child => child.heuristic(node)));
     return goal;
+}
+
+// Melee strikes for one fight: cadence, aim, swing and an off-hand shield. The
+// combat loop picks the target and moves through the navigation layer; strikes
+// never touch the pathfinder. The cadence is mineflayer-pvp's MaxDamageOffset
+// timing (the held weapon's cooldown, -2 to +1 ticks) counted from the last
+// swing, so switching targets does not reset it, and the reach is PVP's 3.5
+// blocks feet to feet. A held shield is lowered for each swing and raised
+// again after it, as PVP did; PVP's creeper block, which stopped the
+// pathfinder, is not kept because the fight backs away from a lit fuse.
+// Each engagement is a generation: engaging another target or releasing ends
+// it, and its pending steps then do nothing, so a late timer cannot aim, swing
+// or raise the shield after the fight moved on or ended.
+const MELEE_ATTACK_RANGE = 3.5;
+const MELEE_TICK_MS = 50;
+const MELEE_SHIELD_LOWER_MS = 100;
+const MELEE_SHIELD_RAISE_MS = 150;
+
+function meleeStriker(bot, owner) {
+    const { MaxDamageOffset } = require('mineflayer-pvp/lib/TimingSolver.js');
+    const attackRate = new MaxDamageOffset();
+    const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
+    const holdsShield = () => bot.inventory.slots[bot.getEquipmentDestSlot('off-hand')]?.name.includes('shield') === true;
+    let target = null;
+    let generation = 0;
+    let readyAt = 0;
+    let shieldRaised = false;
+    let failure = null;
+    const lowerShield = () => {
+        if (!shieldRaised) return;
+        shieldRaised = false;
+        bot.deactivateItem();
+    };
+    const release = () => {
+        generation++;
+        target = null;
+        lowerShield();
+    };
+    const strike = async current => {
+        const struck = target;
+        if (shieldRaised) {
+            lowerShield();
+            await sleep(MELEE_SHIELD_LOWER_MS);
+            if (current !== generation) return;
+        }
+        await bot.lookAt(struck.position.offset(0, struck.height, 0), true);
+        if (current !== generation) return;
+        await bot.attack(struck);
+        const shield = holdsShield();
+        readyAt = Date.now() + attackRate.getTicks(bot) * MELEE_TICK_MS + (shield ? MELEE_SHIELD_RAISE_MS : 0);
+        if (!shield) return;
+        await sleep(MELEE_SHIELD_RAISE_MS);
+        if (current !== generation) return;
+        bot.activateItem(true);
+        shieldRaised = true;
+    };
+    const run = async current => {
+        while (current === generation) {
+            if (isActionCancelled(bot, owner)) return release();
+            if (Date.now() >= readyAt && bot.entity.position.distanceTo(target.position) <= MELEE_ATTACK_RANGE) await strike(current);
+            await sleep(MELEE_TICK_MS);
+        }
+    };
+    return {
+        get target() { return target; },
+        // Idempotent for the engaged target; a failed strike surfaces here.
+        engage(next) {
+            if (failure) throw failure;
+            if (target?.id === next.id) return;
+            generation++;
+            target = next;
+            const current = generation;
+            run(current).catch(error => { if (current === generation) failure = error; });
+        },
+        release,
+    };
 }
 const FARM_SEARCH_RADIUS = 32;
 const FARM_SEED_RESERVE = 1;
@@ -1260,14 +1336,6 @@ export async function attackEntity(bot, entity, kill=true) {
 async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=false) {
     bot.modes.pause('self_defense');
     bot.modes.pause('cowardice');
-    if (bot.pathfinder) {
-        const movements = routeMovements(bot);
-        // Routes never dive; fighting a water mob is the one intended dive.
-        if (AQUATIC_MOBS.has(entity.name)) movements.allowSubmerged = true;
-        bot.pathfinder.setMovements(movements);
-        // PVP installs its own movements when an attack starts.
-        bot.pvp.movements = movements;
-    }
     const scaffoldsBeforeCombat = navigationScaffoldsPlaced(bot);
     let combatWeaponRestoredAt = scaffoldsBeforeCombat;
     const restoreCombatWeapon = async (waitForPlacement = true) => {
@@ -1293,14 +1361,14 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
         return true;
     }
     else {
+        const movements = routeMovements(bot);
+        // Routes never dive; fighting a water mob is the one intended dive.
+        if (AQUATIC_MOBS.has(entity.name)) movements.allowSubmerged = true;
         const defeated = new Set();
         const observed = new Map();
         let lastDeathAt = 0;
         let died = false;
         let targetLost = false;
-        let attackRunning = false;
-        let currentTarget = null;
-        let retargetAfter = 0;
         let retreating = false;
         let motionKey = null;
         // Estimated fuse per creeper id: { ms, at }. The server only reports
@@ -1317,30 +1385,17 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             creeperFuses.set(creeper.id, fuse);
             return igniting || fuse.ms > 0;
         };
-        const stopAttack = () => {
-            if (attackRunning) {
-                bot.pvp.forceStop();
-                motionKey = null;
-            }
-            attackRunning = false;
-            currentTarget = null;
-        };
         const onEntityDead = dead => {
             if (!observed.has(dead?.id)) return;
             defeated.add(dead.id);
             lastDeathAt = Date.now();
             noteProgress();
-            if (currentTarget?.id === dead.id) stopAttack();
         };
         const onEntityGone = gone => {
             if (observed.has(gone?.id) && !defeated.has(gone.id)) targetLost = true;
-            if (bot.pvp.target?.id === gone?.id) stopAttack();
         };
         const onDeath = () => { died = true; };
         const onEnd = () => { targetLost = true; };
-        const onAttacked = () => {
-            retargetAfter = Date.now() + Math.max(1, bot.pvp.meleeAttackRate.getTicks(bot)) * 50;
-        };
         // Progress is a target taking damage or dying, or the nearest target
         // getting meaningfully closer; a swing alone can miss or be out of reach.
         let progressAt = Date.now();
@@ -1352,23 +1407,19 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             const end = Array.isArray(result?.path) ? result.path.at(-1) : null;
             lastPath = { status: result?.status ?? null, endpoint: end ? { x: end.x, y: end.y, z: end.z } : null };
         };
+        const combatOwner = operationContext() ?? getActionContext(bot);
+        const striker = meleeStriker(bot, combatOwner);
         bot.on('entityHurt', onHurt);
         bot.on('path_update', onPath);
         bot.on('entityDead', onEntityDead);
-        // Stop before PVP's entityGone handler starts its delayed graceful stop.
-        bot.prependListener('entityGone', onEntityGone);
+        bot.on('entityGone', onEntityGone);
         bot.on('death', onDeath);
         bot.on('end', onEnd);
-        bot.on('attackedTarget', onAttacked);
-        const combatOwner = operationContext() ?? getActionContext(bot);
         const continuous = {
-            suspend: () => { if (attackRunning) bot.pvp.forceStop(); },
-            restore: async () => {
-                if (attackRunning && currentTarget && !died && !targetLost) {
-                    await equipHighestAttack(bot);
-                    if (!isActionCancelled(bot, combatOwner) && !died && !targetLost) await bot.pvp.attack(currentTarget);
-                }
-            },
+            // A hazard egress stops the strikes at once; after it the weapon
+            // comes back and the loop engages the nearest target again.
+            suspend: () => striker.release(),
+            restore: () => equipHighestAttack(bot),
         };
         const unregisterScaffoldRestore = registerNavigationScaffoldSettledCallback(bot, () => restoreCombatWeapon(false));
         try {
@@ -1390,7 +1441,7 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     }
                     targets.sort((left, right) => bot.entity.position.distanceTo(left.position) - bot.entity.position.distanceTo(right.position));
                     if (!targets.length) {
-                        stopAttack();
+                        striker.release();
                         if (!observed.size) return false;
                         // Death can spawn new opponents (slimes); observe that
                         // server update before declaring the area defended.
@@ -1409,9 +1460,8 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     }
                     const fusing = targets.filter(candidate => candidate.name === 'creeper' && creeperFusing(candidate, now));
                     if (fusing.length) {
-                        // Striking cannot stop a fuse, and PVP's shield block
-                        // stops the pathfinder; only distance cancels it.
-                        stopAttack();
+                        // Striking cannot stop a fuse; only distance cancels it.
+                        striker.release();
                         const key = `defuse:${fusing.map(creeper => creeper.id).sort((a, b) => a-b).join(',')}`;
                         if (key !== motionKey) {
                             hazardWatch.setGoal(allRetreatGoals(fusing.map(creeper => distanceBandGoal(creeper, CREEPER_DEFUSE_DISTANCE, Infinity))));
@@ -1422,19 +1472,12 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     }
                     if (distance < 3.4) retreating = true;
                     else if (distance > 4.4) retreating = false;
-                    if (currentTarget?.id !== target.id) {
-                        stopAttack();
-                        if (Date.now() >= retargetAfter) {
-                            await restoreCombatWeapon();
-                            if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
-                            if (defeated.has(target.id)) continue;
-                            attackRunning = true;
-                            await bot.pvp.attack(target);
-                            currentTarget = target;
-                            motionKey = null; // attack() installs PVP's own follow goal
-                            if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
-                        }
+                    if (striker.target?.id !== target.id) {
+                        await restoreCombatWeapon();
+                        if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
+                        if (defeated.has(target.id)) continue;
                     }
+                    striker.engage(target);
                     const key = target.name === 'creeper' ? `strike:${target.id}`
                         : retreating ? `away:${targets.map(target => target.id).sort((a, b) => a-b).join(',')}` : `toward:${target.id}`;
                     if (key !== motionKey) {
@@ -1462,7 +1505,7 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                 }
                 return false;
             };
-            const completed = await navigate(bot, null, { movementOverride: bot.pvp.movements, continuous });
+            const completed = await navigate(bot, null, { movementOverride: movements, continuous });
             if (!completed) return false;
             log(bot, defend ? `Successfully defended self against ${observed.size} enemies.` : `Successfully killed ${entity.name}.`);
             if (collectDrops) await pickupNearbyItems(bot);
@@ -1472,12 +1515,11 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
             return failSkill(bot, err.navigation?.code ?? 'action_error', `Combat failed: ${err.message}.`, { navigation: err.navigation });
         } finally {
             unregisterScaffoldRestore();
-            stopAttack();
+            striker.release();
             bot.removeListener('entityDead', onEntityDead);
             bot.removeListener('entityGone', onEntityGone);
             bot.removeListener('death', onDeath);
             bot.removeListener('end', onEnd);
-            bot.removeListener('attackedTarget', onAttacked);
             bot.removeListener('entityHurt', onHurt);
             bot.removeListener('path_update', onPath);
             await restoreCombatWeapon();
@@ -1489,14 +1531,13 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
 // shows an unreachable target) or damage from strikes that were within reach.
 function combatNoProgress(bot, target, distance, closestDistance, lastPath) {
     const round = value => Math.round(value * 100) / 100;
-    const attackRange = bot.pvp.attackRange;
-    const outOfReach = Number.isFinite(attackRange) && distance > attackRange;
+    const outOfReach = distance > MELEE_ATTACK_RANGE;
     const missing = outOfReach
-        ? `it stayed out of melee reach (${round(distance)} > ${attackRange} blocks) and the route got no closer${lastPath?.status ? ` (last path search: ${lastPath.status})` : ''}`
+        ? `it stayed out of melee reach (${round(distance)} > ${MELEE_ATTACK_RANGE} blocks) and the route got no closer${lastPath?.status ? ` (last path search: ${lastPath.status})` : ''}`
         : 'strikes within reach did not damage it';
     return failSkill(bot, 'no_progress', `Combat made no progress for ${COMBAT_NO_PROGRESS_MS / 1000} s against ${target.name}: no target took damage and ${missing}.`,
         { target: entitySummary(bot, target), distance: round(distance), closestDistance: round(closestDistance),
-            attackRange: attackRange ?? null, noProgressMs: COMBAT_NO_PROGRESS_MS, missing: outOfReach ? 'reach' : 'damage', lastPath });
+            attackRange: MELEE_ATTACK_RANGE, noProgressMs: COMBAT_NO_PROGRESS_MS, missing: outOfReach ? 'reach' : 'damage', lastPath });
 }
 
 export async function defendSelf(bot, range=9) {
