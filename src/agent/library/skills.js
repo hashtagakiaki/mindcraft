@@ -2122,8 +2122,6 @@ export async function placeBlock(bot, blockType, x, y, z, placeOn='bottom', dont
     if (bot.entity.position.distanceTo(targetBlock.position) > 4.5) {
         // too far
         let pos = targetBlock.position;
-        let movements = new pf.Movements(bot);
-        bot.pathfinder.setMovements(routeMovements(bot, movements));
         await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
     }
 
@@ -3372,7 +3370,24 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
     }
 }
 
-async function runNavigationSegment(bot, goal, final_movements, { explicit = true, active = null } = {}) {
+// The navigation layer is the only writer of the pathfinder's goal, movements and search time.
+// A hazard egress asks for its emergency edit policy and search time here. The caller's movements
+// and search time come back only after `confirm` has judged the egress, because installing
+// movements clears the held swim input that the judgement reads.
+async function runNavigationSegment(bot, goal, final_movements, { explicit = true, active = null, emergency = null } = {}) {
+    if (emergency) {
+        const previousMovements = bot.pathfinder.movements;
+        const previousTimeout = bot.pathfinder.thinkTimeout;
+        bot.pathfinder.thinkTimeout = emergency.thinkTimeoutMs;
+        try {
+            await withEmergencyNavigation(bot, emergency.policy,
+                () => runNavigationSegment(bot, goal, final_movements, { explicit, active }));
+            return emergency.confirm();
+        } finally {
+            bot.pathfinder.thinkTimeout = previousTimeout;
+            if (bot.pathfinder.movements === final_movements && previousMovements) bot.pathfinder.setMovements(previousMovements);
+        }
+    }
     const callerRestrictedMovement = !!explicit;
     const nativeNoEditNavigation = operationContext()?.nativeNavigationNoEdits === true && !nativeNavigationEditScopeActive();
     const navigationRouteId = `nav:${randomUUID()}`;
@@ -4369,16 +4384,17 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
         return Number(!goal.isEnd(node)) + tieBreak;
     };
     const before = hazardEvidence(bot, kind);
-    const previousMovements = bot.pathfinder.movements;
-    const previousTimeout = bot.pathfinder.thinkTimeout;
     const releaseSwim = kind === 'water' || kind === 'lava' ? holdNavigationRecoverySwim(bot) : () => {};
     if (kind === 'water') bot.on?.('physicsTick', observeEscapeTick);
-    bot.pathfinder.thinkTimeout = NAVIGATION_RECOVERY_MAX_DURATION_MS;
     try {
-        const policy = { allowDig: true, scaffold: 'leave', scaffoldBlocks: scaffoldNames };
-        await withEmergencyNavigation(bot, policy, () => runNavigationSegment(bot, goal, movements));
-        if (!goal.observedEscape()) throw Object.assign(new Error('Hazard egress did not reach breathable air or safe footing.'),
-            { navigation: { code: 'unsafe_state', phase: 'recovery' } });
+        await runNavigationSegment(bot, goal, movements, { emergency: {
+            policy: { allowDig: true, scaffold: 'leave', scaffoldBlocks: scaffoldNames },
+            thinkTimeoutMs: NAVIGATION_RECOVERY_MAX_DURATION_MS,
+            confirm: () => {
+                if (!goal.observedEscape()) throw Object.assign(new Error('Hazard egress did not reach breathable air or safe footing.'),
+                    { navigation: { code: 'unsafe_state', phase: 'recovery' } });
+            },
+        } });
         log(bot, `[navigation-recovery] ${JSON.stringify({ kind, policy: 'escape-observed', mode: columnY == null ? 'local-search' : 'water-column',
             position: bot.entity.position.floored() })}`);
         return true;
@@ -4389,8 +4405,6 @@ async function runHazardEgress(bot, supplied, requestedGoal, kind) {
     } finally {
         bot.removeListener?.('physicsTick', observeEscapeTick);
         releaseSwim();
-        bot.pathfinder.thinkTimeout = previousTimeout;
-        if (bot.pathfinder.movements === movements && previousMovements) bot.pathfinder.setMovements(previousMovements);
     }
 }
 
@@ -4549,24 +4563,9 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
         log(bot, `Teleported to ${x}, ${y}, ${z}.`);
         return true;
     }
-    
-    const checkDigProgress = () => {
-        if (bot.targetDigBlock) {
-            const targetBlock = bot.targetDigBlock;
-            const itemId = bot.heldItem ? bot.heldItem.type : null;
-            if (!targetBlock.canHarvest(itemId)) {
-                log(bot, `Pathfinding stopped: Cannot break ${targetBlock.name} with current tools.`);
-                bot.pathfinder.stop();
-                bot.stopDigging();
-            }
-        }
-    };
-    
-    const progressInterval = setInterval(checkDigProgress, 1000);
-    
+
     try {
         await goToGoal(bot, new pf.goals.GoalNear(x, y, z, min_distance));
-        clearInterval(progressInterval);
         const distance = bot.entity.position.distanceTo(new Vec3(x, y, z));
         if (distance <= min_distance+1) {
             log(bot, `You have reached at ${x}, ${y}, ${z}.`);
@@ -4576,7 +4575,6 @@ export async function goToPosition(bot, x, y, z, min_distance=2) {
             return failSkill(bot, 'target_unreachable', `Unable to reach ${x}, ${y}, ${z}, you are ${Math.round(distance)} blocks away.`);
         }
     } catch (err) {
-        clearInterval(progressInterval);
         return failSkill(bot, err?.navigation?.code ?? 'route_failed', `Pathfinding stopped: ${err.message}.`,
             err?.navigation ? { diagnostics: err.navigation } : {});
     }
@@ -4900,7 +4898,6 @@ export async function moveAway(bot, distance) {
     const pos = bot.entity.position;
     let goal = new pf.goals.GoalNear(pos.x, pos.y, pos.z, distance);
     let inverted_goal = new pf.goals.GoalInvert(goal);
-    bot.pathfinder.setMovements(routeMovements(bot));
 
     if (bot.modes.isOn('cheat')) {
         const move = routeMovements(bot);
@@ -5308,7 +5305,6 @@ export async function tillAndSow(bot, x, y, z, seedType=null) {
     // if distance is too far, move to the block
     if (bot.entity.position.distanceTo(block.position) > 4.5) {
         let pos = block.position;
-        bot.pathfinder.setMovements(routeMovements(bot));
         await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
     }
     if (block.name !== 'farmland') {
@@ -5364,7 +5360,6 @@ export async function activateNearestBlock(bot, type, position=null) {
             block = bot.blockAt(pos);
             if (!block || block.name !== type) return failSkill(bot, 'target_changed', `The requested ${type} changed during approach.`, { position });
         } else {
-            bot.pathfinder.setMovements(routeMovements(bot));
             await goToGoal(bot, new pf.goals.GoalNear(pos.x, pos.y, pos.z, 4));
         }
     }
@@ -6392,7 +6387,6 @@ export async function fellTree(bot, options = {}) {
         return !treeAir(block) && !scaffolds.some(entry => !entry.removed &&
             treePositionKey(entry.position) === treePositionKey(p) && block?.name === entry.name);
     });
-    const originalMovements = bot.pathfinder.movements;
     const movements = new pf.Movements(bot);
     movements.canDig = false;
     movements.canPlaceOn = false;
@@ -6729,7 +6723,6 @@ export async function fellTree(bot, options = {}) {
         }
         bot.removeListener('itemDrop', onDrop);
         bot.removeListener('playerCollect', onCollect);
-        if (originalMovements && !cancelled()) bot.pathfinder.setMovements(originalMovements);
     }
     result.remainingLogs = remaining().map(p => ({ ...p }));
     result.leftoverScaffolds = scaffolds.filter(entry => !treeAir(bot.blockAt(entry.position)))

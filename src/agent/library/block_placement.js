@@ -324,7 +324,7 @@ async function lookAndConfirm(bot, point) {
 
 export async function placeBlockOriented(bot, blockType, position, options, dontCheat, hooks) {
     const log = hooks?.log ?? (message => { bot.output = (bot.output ?? '') + message + '\n'; });
-    let request, targets, observer, wait, oldMovements, movements, oldSneak, changedSneak = false;
+    let request, targets, observer, wait, movements, oldSneak, changedSneak = false;
     let placementError;
     const owner = operationContext();
     const context = owner?.cancellation ?? bot.getActionCancellationContext?.();
@@ -381,13 +381,12 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
                 item = bot.inventory.findInventoryItem(request.item);
             }
             if (!item) return fail('missing_item', `No ${request.item} in the inventory.`, { itemName: request.item });
-            oldMovements = bot.pathfinder.movements;
+            // The approach hands these movements to navigation, which alone installs them.
             movements = new pf.Movements(bot);
             movements.canDig = false;
             movements.allow1by1towers = false;
             movements.scafoldingBlocks = [];
             movements.exclusionAreasStep.push(block => targets.some(target => target.position.equals(block.position)) ? Infinity : 0);
-            bot.pathfinder.setMovements(movements);
             let goal = makePlacementGoal(bot, request, targets);
             let head = bot.entity.position.offset(0, SNEAK_EYE_HEIGHT, 0);
             let candidate = goal.isStandingIn(bot.entity.position.floored()) ? null : goal.getFaceAndRef(head);
@@ -466,6 +465,5 @@ export async function placeBlockOriented(bot, blockType, position, options, dont
         finishOwnedWait(wait, { outcome: cancelled(bot) ? 'cancelled' : placementError ? 'plugin-error' : 'settled', endedAt: new Date().toISOString() });
         if (!owner?.closed) context?.setPhase?.(oldPhase);
         if (!owner?.closed && changedSneak && bot.getControlState?.('sneak') !== oldSneak) bot.setControlState('sneak', oldSneak);
-        if (oldMovements && bot.pathfinder.movements === movements) bot.pathfinder.setMovements(oldMovements);
     }
 }

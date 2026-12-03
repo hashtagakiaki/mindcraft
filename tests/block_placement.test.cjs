@@ -334,11 +334,21 @@ async function main() {
       assert.equal(bot.state.digs, 0)
       assert.deepEqual(bot.state.placementPosture, { reference: 'stone', sneak: false }, 'ordinary support keeps normal placement semantics')
       assert.equal(bot.getControlState('sneak'), false, 'owned sneak state restored')
-      assert.equal(bot.pathfinder.movements.fixtureOriginal, true, 'original movements restored')
-      assert.equal(bot.state.activeMovements.canDig, false, 'navigation cannot dig')
-      assert.equal(bot.state.activeMovements.allow1by1towers, false)
-      assert.deepEqual(bot.state.activeMovements.scafoldingBlocks, [])
+      assert.equal(bot.state.activeMovements.fixtureOriginal, true, 'placement within reach leaves the pathfinder movements alone')
+      assert.equal(bot.pathfinder.movements.fixtureOriginal, true)
     }
+    // An approach hands its restricted movements to navigation, which installs them.
+    bot = makeBot()
+    bot.entity.position = new Vec3(0.5, 65, -12.5)
+    bot.pathfinder.goto = async function (goal) {
+      bot.state.goal = goal
+      assert.equal(this.movements.canDig, false, 'approach navigation cannot dig')
+      assert.equal(this.movements.allow1by1towers, false)
+      assert.deepEqual(this.movements.scafoldingBlocks, [])
+      bot.entity.position = new Vec3(0.5, 65, -3.5)
+    }
+    assert.equal(await invoke(bot), true, 'placement after an approach')
+    assert.ok(bot.state.goal, 'the approach navigated')
     bot = makeBot()
     bot.state.world.set('0,64,0', block('furnace', new Vec3(0, 64, 0), { facing: 'north' }))
     assert.equal(await invoke(bot), true)

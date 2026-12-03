@@ -1029,6 +1029,7 @@ async function main() {
     'surface_navigation.test.cjs',
     'climbable_navigation.test.cjs',
     'pathfinder_fork.test.cjs',
+    'navigation_ownership.test.cjs',
     'enemy_retreat.test.cjs',
     'entity_search.test.cjs',
     'skip_night.test.cjs',

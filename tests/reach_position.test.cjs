@@ -672,6 +672,29 @@ async function main() {
       assert.ok(minedResult.edits.some(edit => edit.kind === 'dug'))
       assert.ok(mined.testState.edits.some(edit => edit.kind === 'server_dig'))
 
+      // A mode takeover (requestInterrupt) during a route dig lets that dig settle, ends the
+      // route as cancelled and starts no further edit or route.
+      const takenOverDig = makeBot({ wall })
+      const serverDig = takenOverDig.dig
+      let releaseDig, digStarted = false
+      takenOverDig.dig = async block => {
+        digStarted = true
+        await new Promise(resolve => { releaseDig = resolve })
+        return serverDig(block)
+      }
+      const takenOver = reachPosition(takenOverDig, { position: { x: 6.5, y: 64, z: 0.5 }, allowDig: true, allowScaffold: false })
+      for (const until = Date.now() + 3000; !digStarted && Date.now() < until;) await delay(5)
+      assert.equal(digStarted, true, 'the route started digging')
+      takenOverDig.interrupt_code = true
+      releaseDig()
+      const takenOverResult = await takenOver
+      assert.equal(takenOverResult.status, 'cancelled', JSON.stringify(takenOverResult))
+      assert.deepEqual(takenOverResult.edits.map(edit => edit.kind), ['dug'], 'the in-flight dig settles and is reported')
+      const editsAtTakeover = takenOverDig.testState.edits.length
+      await delay(50)
+      assert.equal(takenOverDig.testState.edits.length, editsAtTakeover, 'no edit starts after the takeover')
+      assert.equal(takenOverDig.pathfinder.goal, null, 'the cancelled route leaves no goal to resume')
+
       const defaultMined = makeBot({ wall })
       const defaultMinedResult = await reachPosition(defaultMined, { position: { x: 6.5, y: 64, z: 0.5 }, allowScaffold: false })
       assert.equal(defaultMinedResult.status, 'reached', JSON.stringify(defaultMinedResult))
