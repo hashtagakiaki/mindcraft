@@ -686,6 +686,21 @@ function testGenerationsEndOnChangeAndUnconfirmedScaffold () {
   }
 }
 
+// An exhausted search reports whether the cost cap dropped any neighbor: only an uncapped exhaustion
+// shows that the loaded terrain holds no route.
+function testCostCappedExhaustion () {
+  const { Movements, goals } = pathfinderFork()
+  const AStar = pathfinderFork('./lib/astar')
+  const Move = pathfinderFork('./lib/move')
+  const { bot } = searchBot(detourWorld(), new Vec3(0.5, 64, 0.5))
+  const movements = Object.assign(new Movements(bot), { allowParkour: false, canDig: false })
+  const search = (goal, radius) => new AStar(new Move(0, 64, 0, 0, 0), movements, goal, 2000, 1000, radius).compute()
+  const enclosed = new goals.GoalBlock(3, 64, 0) // inside the wall, unreachable without digging
+  assert.deepEqual([search(enclosed, -1).status, search(enclosed, -1).costCapped], ['noPath', false])
+  assert.deepEqual([search(enclosed, 4).status, search(enclosed, 4).costCapped], ['noPath', true])
+  assert.equal(search(new goals.GoalBlock(6, 64, 0), -1).costCapped, false)
+}
+
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
@@ -697,6 +712,7 @@ async function main () {
   testBudgetOutWithholdsEdits()
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
+  testCostCappedExhaustion()
   await testLongSearchCountsTrimmedNodes()
   await testGotoContract()
   await testProtectedAreasForbidRouteEdits()

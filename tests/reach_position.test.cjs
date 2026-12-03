@@ -814,6 +814,76 @@ async function main() {
     }
 
     if (runPart(2)) {
+      // Only a completed search edits (pathfinder fork). A search that ran out of budget with its
+      // target loaded continues in the route's own search generation, so the route goes to the goal
+      // rather than to the best node; walking there first met the stone wall head-on (movement
+      // bench stone-wall-detour). With the target unloaded the bot walks the prefix before the first
+      // edit node, where more terrain may load.
+      const node = (x, edit = false) => ({ x, y: 64, z: 0, hash: `${x},64,0`,
+        toBreak: edit ? [{ x, y: 64, z: 0 }] : [], toPlace: [] })
+      const budgetOut = async options => {
+        const bot = makeBot(options.bot)
+        bot.pathfinder.getPathFromTo = function* () {
+          yield { result: { status: 'partial', path: [node(1), node(2), node(3, true)], costCapped: false } }
+        }
+        const goals = []
+        bot.pathfinder.goto = async function (goal) {
+          goals.push(goal)
+          throw Object.assign(new Error('fixture stops after the first segment'), { name: 'NoPath' })
+        }
+        const result = await reachPosition(bot, { position: options.position })
+        return { goals, result }
+      }
+      const loadedTarget = await budgetOut({ bot: { wall }, position: { x: 6.5, y: 64, z: 0.5 } })
+      assert.equal(loadedTarget.result.diagnostics.lastSearch.status, 'partial', JSON.stringify(loadedTarget.result))
+      assert.ok(loadedTarget.goals[0].isEnd(new Vec3(6, 64, 0)) && !loadedTarget.goals[0].isEnd(new Vec3(2, 64, 0)),
+        'a loaded target is searched for again by the route itself')
+      const unloadedTarget = await budgetOut({ bot: { loadedMaxX: 8 }, position: { x: 24.5, y: 64, z: 0.5 } })
+      assert.ok(unloadedTarget.goals[0].isEnd(new Vec3(2, 64, 0)) && !unloadedTarget.goals[0].isEnd(new Vec3(3, 64, 0)),
+        'toward an unloaded target the checkpoint is the last node before the first edit')
+
+      // With no next move, an exhausted search is route_not_found only if the cost cap cut nothing.
+      for (const [costCapped, code] of [[true, 'search_limit'], [false, 'route_not_found']]) {
+        const bot = makeBot()
+        bot.pathfinder.getPathFromTo = function* () { yield { result: { status: 'noPath', path: [], costCapped } } }
+        const exhausted = await reachPosition(bot, { position: { x: 6.5, y: 64, z: 0.5 }, allowDig: false, allowScaffold: false })
+        assert.equal(exhausted.code, code, JSON.stringify(exhausted))
+      }
+
+      // A search still in progress pauses the stall clock: its edits wait for it to complete.
+      // The route records its search generations and confirmed edits with its own route ID.
+      for (const searching of [true, false]) {
+        const bot = makeBot()
+        const events = []
+        bot._mindcraftDiagnosticRecord = (type, event) => { events.push({ type, ...event }); return true }
+        let inProgress = searching
+        bot.pathfinder.isSearching = () => inProgress
+        const route = bot.pathfinder.goto
+        bot.pathfinder.goto = async function (goal) {
+          this.goal = goal
+          bot.emit('path_search_started', { generation: 1, reason: 'goal_updated', start: { x: 0.5, y: 64, z: 0.5 } })
+          bot.emit('path_update', { status: 'partial', generation: 1, withheldNodes: 2, path: [] })
+          await delay(900)
+          inProgress = false
+          bot.emit('path_search_discarded', { generation: 1, reason: 'block_updated', status: 'partial' })
+          bot.emit('diggingCompleted', { position: new Vec3(3, 64, 0) })
+          return route.call(this, goal)
+        }
+        const run = skills.goToGoal(bot, new pathfinder.goals.GoalBlock(4, 64, 0))
+        if (!searching) {
+          await assert.rejects(run, error => error.navigation?.code === 'no_progress', 'without a search the wait is a stall')
+          continue
+        }
+        assert.equal(await run, true, 'waiting 900 ms for a search outlasts the 500 ms stall timeout')
+        const routeId = events.find(event => event.type === 'navigation_route_started').routeId
+        const scoped = type => events.filter(event => event.type === type && event.routeId === routeId)
+        assert.deepEqual(scoped('navigation_search_started').map(event => [event.generation, event.reason]), [[1, 'goal_updated']])
+        assert.deepEqual(scoped('navigation_search_discarded').map(event => [event.generation, event.reason, event.status]), [[1, 'block_updated', 'partial']])
+        assert.deepEqual(scoped('navigation_path_update')[0].withheldNodes, 2)
+        assert.deepEqual(scoped('navigation_edit_confirmed').map(event => [event.kind, event.first, event.position]),
+          [['dig', true, { x: 3, y: 64, z: 0 }]])
+      }
+
       const airborneSupport = makeBot({ gap: [2, 3, 4], corridor: true, airborneArrival: true })
       const airborneSupportResult = await reachPosition(airborneSupport, {
         position: { x: 4.5, y: 64, z: 0.5 }, allowScaffold: true, scaffoldBlocks: ['dirt'],
