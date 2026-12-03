@@ -412,7 +412,8 @@ async function testDeathEndsRouteDig () {
     supportFeature: () => false, _client: { write () {} }, swingArm () {}, lookAt: async () => {}, _updateBlockState () {},
     blockAt (position) {
       const p = position.floored()
-      const solid = p.y === 63 || (p.x === 1 && (p.y === 64 || p.y === 65)) || (p.z !== 0 && (p.y === 64 || p.y === 65))
+      const wall = p.x === -1 || p.x === 1 || p.z !== 0
+      const solid = p.y === 63 || (wall && (p.y === 64 || p.y === 65))
       const block = Block.fromStateId(registry.blocksByName[solid ? 'stone' : 'air'].defaultState, 0)
       block.position = p
       return block
@@ -563,17 +564,16 @@ function detourWorld () {
   return names
 }
 
-// movement bench (2026-12-02): partial searches dug bare-hand stone beside a walkable detour.
-// Only a completed search edits; until then the bot walks the part before the first edit.
-function testPartialSearchWithholdsEdits () {
+// A complete walking detour takes precedence even over a cheaper route through the wall.
+function testSearchPrefersWalkingDetour () {
   const { goals } = pathfinderFork()
-  // From beside the wall the best partial route digs through it at once, so nothing is walkable.
   const { bot, digs, updates, generations } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
+  bot.pathfinder.movements.digCost = 0
   bot.pathfinder.tickTimeout = 0.05
   const resets = []
   bot.on('path_reset', reason => resets.push(reason))
   bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
-  // Until the search finds the opening, its best route digs from the first step: the bot waits.
+  // The walk initially leads away from the goal, so there is no partial progress to execute.
   let waitedWhileSearching = 0
   tickWithClock(bot, 600, () => {
     if (bot.pathfinder.isSearching() && !bot.pathfinder.isMoving()) waitedWhileSearching++
@@ -582,8 +582,7 @@ function testPartialSearchWithholdsEdits () {
   bot.pathfinder.setGoal(null)
   const partial = updates.filter(update => update.status === 'partial')
   assert.ok(waitedWhileSearching > 70, `the bot waited longer than the 3.5 s stuck timeout: ${waitedWhileSearching} ticks`)
-  assert.ok(partial.some(update => update.withheldNodes > 0), 'a partial best route through the wall was withheld')
-  assert.ok(partial.every(update => update.edits === 0), 'no partial route reaches the pathfinder with an edit node')
+  assert.ok(partial.every(update => update.edits === 0 && update.withheldNodes === 0), 'the search reports walking candidates')
   assert.equal(updates.at(-1).status, 'success')
   assert.equal(updates.at(-1).edits, 0, 'the completed search walks around the wall')
   assert.deepEqual(digs, [], 'no block was dug')
@@ -591,6 +590,19 @@ function testPartialSearchWithholdsEdits () {
   assert.deepEqual(generations.map(({ event, generation, reason }) => [event, generation, reason]),
     [['started', 1, 'goal_updated'], ['discarded', 1, 'goal_updated']], 'one generation from start to cancellation')
   assert.ok(updates.every(update => update.generation === 1))
+}
+
+function testBudgetOutPrefersWalkingProgress () {
+  const { goals } = pathfinderFork()
+  const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
+  bot.pathfinder.thinkTimeout = 25
+  bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
+  tickWithClock(bot, 2)
+  assert.equal(updates.at(-1).status, 'timeout')
+  assert.deepEqual(updates.at(-1).end, { x: 2, z: 0 }, 'timeout advances only along the walking branch')
+  assert.equal(updates.at(-1).edits, 0)
+  assert.deepEqual(digs, [])
+  bot.pathfinder.setGoal(null)
 }
 
 function testRouteBrakesWhenItsNextStepCannotRun () {
@@ -638,8 +650,13 @@ function testRouteBrakesWhenItsNextStepCannotRun () {
 async function testBudgetOutExecutesEdits () {
   const { goals } = pathfinderFork()
   const names = detourWorld()
+  // Make the starting cell a closed pocket with the stone wall as its exit.
+  for (let y = 64; y <= 66; y++) {
+    for (const [x, z] of [[1, 0], [2, -1], [2, 1]]) names.set(`${x},${y},${z}`, 'bedrock')
+  }
   const { bot, digs, updates, generations } = searchBot(names, new Vec3(2.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
+  bot.pathfinder.tickTimeout = 0.05
   const goal = new goals.GoalBlock(6, 64, 0)
   const moving = bot.pathfinder.goto(goal)
   moving.catch(() => {})
@@ -861,6 +878,8 @@ async function testScaffoldDigClearsItsTarget () {
   for (const name of ['powder_snow', 'short_grass', 'air']) {
     const names = new Map([['1,63,0', name === 'air' ? 'powder_snow' : name]])
     const { bot, digs } = searchBot(names, new Vec3(0.5, 64, 0.5), { dirt: 1 })
+    bot.pathfinder.movements.exclusionAreasStep.push(block =>
+      block.position.z !== 0 || block.position.x < 0 || block.position.x > 1 ? Infinity : 0)
     bot.once('path_update', result => {
       assert.equal(result.status, 'success')
       assert.deepEqual(result.path[0].toBreak, [target], 'the route clears the cell reserved for the scaffold')
@@ -912,7 +931,8 @@ async function main () {
   testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
-  testPartialSearchWithholdsEdits()
+  testSearchPrefersWalkingDetour()
+  testBudgetOutPrefersWalkingProgress()
   testRouteBrakesWhenItsNextStepCannotRun()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()

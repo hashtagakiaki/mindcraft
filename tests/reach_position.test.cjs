@@ -1316,10 +1316,12 @@ async function main() {
       const rejectedEquip = failedEquipBot.equip = async () => { rejectedEquipCalls++; throw equipFailure }
       pathfinder.pathfinder(failedEquipBot)
       navigationEditGatePlugin(failedEquipBot)
-      failedEquipBot.pathfinder.getPathTo = () => ({ status: 'success', path: [{
-        x: 0, y: 66, z: 0, toBreak: [],
-        toPlace: [{ x: 0, y: 63, z: 0, dx: 0, dy: 1, dz: 0, jump: true }],
-      }] })
+      failedEquipBot.pathfinder.getPathFromTo = function* () {
+        yield { result: { status: 'success', path: [{
+          x: 0, y: 66, z: 0, toBreak: [],
+          toPlace: [{ x: 0, y: 63, z: 0, dx: 0, dy: 1, dz: 0, jump: true }],
+        }] } }
+      }
       const equipFailureGoal = new pathfinder.goals.GoalBlock(0, 66, 0)
       const failedEquipNavigation = assert.rejects(skills.goToGoal(failedEquipBot, equipFailureGoal), error => error === equipFailure)
       await delay(5)

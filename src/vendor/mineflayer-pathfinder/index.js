@@ -477,9 +477,9 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: a search edits only once it completes or uses up its think
-  // budget; a partial route is walked up to its first edit. A timed-out route
-  // keeps its edits until the bot walks it to the end (see blockUpdate).
+  // autonomy fork: partial routes stop before their first edit. A* only
+  // proposes edits on timeout after exhausting the walking frontier. The
+  // installed route keeps its edits through its own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
     const generation = search.generation

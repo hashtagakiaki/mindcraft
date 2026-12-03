@@ -1,7 +1,8 @@
 class BinaryHeapOpenSet {
-  constructor () {
+  constructor (compare = (left, right) => left.f - right.f) {
     // Initialing the array heap and adding a dummy element at index 0
     this.heap = [null]
+    this.compare = compare
   }
 
   size () {
@@ -10,6 +11,10 @@ class BinaryHeapOpenSet {
 
   isEmpty () {
     return this.heap.length === 1
+  }
+
+  peek () {
+    return this.heap[1]
   }
 
   push (val) {
@@ -21,7 +26,7 @@ class BinaryHeapOpenSet {
     let parent = current >>> 1
 
     // Traversing up the parent node until the current node is greater than the parent
-    while (current > 1 && this.heap[parent].f > this.heap[current].f) {
+    while (current > 1 && this.compare(this.heap[parent], this.heap[current]) > 0) {
       [this.heap[parent], this.heap[current]] = [this.heap[current], this.heap[parent]]
       current = parent
       parent = current >>> 1
@@ -33,7 +38,7 @@ class BinaryHeapOpenSet {
     let parent = current >>> 1
 
     // Traversing up the parent node until the current node is greater than the parent
-    while (current > 1 && this.heap[parent].f > this.heap[current].f) {
+    while (current > 1 && this.compare(this.heap[parent], this.heap[current]) > 0) {
       [this.heap[parent], this.heap[current]] = [this.heap[current], this.heap[parent]]
       current = parent
       parent = current >>> 1
@@ -54,17 +59,16 @@ class BinaryHeapOpenSet {
     const val = this.heap[1]
     let index = 1
     let smallerChild = 2
-    const cost = val.f
     do {
       let smallerChildNode = this.heap[smallerChild]
-      if (smallerChild < size - 1) {
+      if (smallerChild < size) {
         const rightChildNode = this.heap[smallerChild + 1]
-        if (smallerChildNode.f > rightChildNode.f) {
+        if (this.compare(smallerChildNode, rightChildNode) > 0) {
           smallerChild++
           smallerChildNode = rightChildNode
         }
       }
-      if (cost <= smallerChildNode.f) {
+      if (this.compare(val, smallerChildNode) <= 0) {
         break
       }
       this.heap[index] = smallerChildNode

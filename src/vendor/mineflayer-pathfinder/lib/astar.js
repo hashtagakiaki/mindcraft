@@ -12,12 +12,13 @@ class PathNode {
     this.parent = null
   }
 
-  set (data, g, h, parent = null) {
+  set (data, g, h, parent = null, requiresEdit = false) {
     this.data = data
     this.g = g
     this.h = h
     this.f = g + h
     this.parent = parent
+    this.requiresEdit = requiresEdit
     return this
   }
 }
@@ -41,13 +42,18 @@ class AStar {
     this.tickTimeout = tickTimeout
 
     this.closedDataSet = new Set()
-    this.openHeap = new Heap()
+    // Normal navigation settles the edit-free part of the graph first. An
+    // edited shortcut cannot close a cell that is also reachable on foot.
+    // Emergency searches keep prioritizing travel cost to safe footing.
+    this.preferWalking = !movements.waitForFullPath
+    this.openHeap = this.preferWalking ? new Heap((a, b) => a.requiresEdit - b.requiresEdit || a.f - b.f) : new Heap()
     this.openDataMap = new Map()
 
     const startNode = new PathNode().set(start, 0, goal.heuristic(start))
     this.openHeap.push(startNode)
     this.openDataMap.set(startNode.data.hash, startNode)
     this.bestNode = startNode
+    this.bestWalkingNode = startNode
 
     this.maxCost = searchRadius < 0 ? -1 : startNode.h + searchRadius
     // autonomy fork: set once the cost cap drops a neighbor. An exhausted search
@@ -73,10 +79,10 @@ class AStar {
     const computeStartTime = performance.now()
     while (!this.openHeap.isEmpty()) {
       if (performance.now() - computeStartTime > this.tickTimeout) { // compute time per tick
-        return this.makeResult('partial', this.bestNode)
+        return this.makeResult('partial', this.bestProgress())
       }
       if (performance.now() - this.startTime > this.timeout) { // total compute time
-        return this.makeResult('timeout', this.bestNode)
+        return this.makeResult('timeout', this.bestProgress())
       }
       const node = this.openHeap.pop()
       if (this.goal.isEnd(node.data)) {
@@ -101,6 +107,7 @@ class AStar {
           this.costCapped = true
           continue
         }
+        const requiresEdit = this.preferWalking && (node.requiresEdit || neighborData.toBreak.length > 0 || neighborData.toPlace.length > 0)
 
         if (neighborNode === undefined) {
           // add neighbor to the open set
@@ -108,16 +115,17 @@ class AStar {
           // properties will be set later
           this.openDataMap.set(neighborData.hash, neighborNode)
         } else {
-          if (neighborNode.g < gFromThisNode) {
-            // skip this one because another route is faster
+          if (neighborNode.requiresEdit < requiresEdit || (neighborNode.requiresEdit === requiresEdit && neighborNode.g < gFromThisNode)) {
+            // skip this one because the queued route has priority
             continue
           }
           update = true
         }
         // found a new or better route.
         // update this neighbor with this node as its new parent
-        neighborNode.set(neighborData, gFromThisNode, heuristic, node)
+        neighborNode.set(neighborData, gFromThisNode, heuristic, node, requiresEdit)
         if (neighborNode.h < this.bestNode.h) this.bestNode = neighborNode
+        if (!requiresEdit && neighborNode.h < this.bestWalkingNode.h) this.bestWalkingNode = neighborNode
         if (update) {
           this.openHeap.update(neighborNode)
         } else {
@@ -127,6 +135,16 @@ class AStar {
     }
     // all the neighbors of every accessible node have been exhausted
     return this.makeResult('noPath', this.bestNode)
+  }
+
+  bestProgress () {
+    // Reaching the closest geometric point can require digging immediately,
+    // even while the frontier still contains the walking detour. Only once
+    // that frontier is exhausted can an incomplete search propose edits.
+    if (this.preferWalking && (!this.openHeap.peek().requiresEdit || this.bestWalkingNode.h <= this.bestNode.h)) {
+      return this.bestWalkingNode
+    }
+    return this.bestNode
   }
 }
 
