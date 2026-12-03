@@ -33,8 +33,9 @@ class BinaryHeapOpenSet {
     }
   }
 
-  update (val) {
-    let current = this.heap.indexOf(val)
+  replace (previous, val) {
+    let current = this.heap.indexOf(previous)
+    this.heap[current] = val
     let parent = current >>> 1
 
     // Traversing up the parent node until the current node is greater than the parent

@@ -4,22 +4,14 @@ const { performance } = require('perf_hooks')
 const Heap = require('./heap.js')
 
 class PathNode {
-  constructor () {
-    this.data = null
-    this.g = 0
-    this.h = 0
-    this.f = 0
-    this.parent = null
-  }
-
-  set (data, g, h, parent = null, requiresEdit = false) {
+  constructor (data, g, h, parent = null, requiresDig = false) {
     this.data = data
     this.g = g
     this.h = h
     this.f = g + h
     this.parent = parent
-    this.requiresEdit = requiresEdit
-    return this
+    this.requiresDig = requiresDig
+    this.requiresEdit = parent?.requiresEdit === true || data.toBreak.length > 0 || data.toPlace.length > 0
   }
 }
 
@@ -43,17 +35,17 @@ class AStar {
     this.tickTimeout = tickTimeout
 
     this.closedDataSet = new Set()
-    // Normal navigation settles the edit-free part of the graph first. An
-    // edited shortcut cannot close a cell that is also reachable on foot.
-    // Emergency searches and goals with no unedited end cell prioritize
+    // Normal navigation settles routes without digging first. Walking and
+    // scaffolding compete on cost, so a climb need not exhaust the ground.
+    // Emergency searches and goals with no usable end cell prioritize
     // travel cost. The end-cell check shares the first search slice.
     const firstSliceDeadline = this.startTime + Math.min(timeout, tickTimeout)
-    this.preferWalking = !movements.waitForFullPath &&
+    this.preferNoDig = !movements.waitForFullPath &&
       !(movements.canDig && goal.requiresTerrainEdit?.(movements, firstSliceDeadline))
-    this.openHeap = this.preferWalking ? new Heap((a, b) => a.requiresEdit - b.requiresEdit || a.f - b.f) : new Heap()
+    this.openHeap = new Heap((a, b) => a.requiresDig - b.requiresDig || a.f - b.f)
     this.openDataMap = new Map()
 
-    const startNode = new PathNode().set(start, 0, goal.heuristic(start))
+    const startNode = new PathNode(start, 0, goal.heuristic(start))
     this.openHeap.push(startNode)
     this.openDataMap.set(startNode.data.hash, startNode)
     this.bestNode = startNode
@@ -104,35 +96,23 @@ class AStar {
           continue // skip closed neighbors
         }
         const gFromThisNode = node.g + neighborData.cost
-        let neighborNode = this.openDataMap.get(neighborData.hash)
-        let update = false
-
         const heuristic = this.goal.heuristic(neighborData)
         if (this.maxCost > 0 && gFromThisNode + heuristic > this.maxCost) {
           this.costCapped = true
           continue
         }
-        const requiresEdit = this.preferWalking && (node.requiresEdit || neighborData.toBreak.length > 0 || neighborData.toPlace.length > 0)
+        const requiresDig = this.preferNoDig && (node.requiresDig || neighborData.toBreak.length > 0)
+        const queued = this.openDataMap.get(neighborData.hash)
+        if (queued && (queued.requiresDig < requiresDig || (queued.requiresDig === requiresDig && queued.g < gFromThisNode))) continue
 
-        if (neighborNode === undefined) {
-          // add neighbor to the open set
-          neighborNode = new PathNode()
-          // properties will be set later
-          this.openDataMap.set(neighborData.hash, neighborNode)
-        } else {
-          if (neighborNode.requiresEdit < requiresEdit || (neighborNode.requiresEdit === requiresEdit && neighborNode.g < gFromThisNode)) {
-            // skip this one because the queued route has priority
-            continue
-          }
-          update = true
-        }
-        // found a new or better route.
-        // update this neighbor with this node as its new parent
-        neighborNode.set(neighborData, gFromThisNode, heuristic, node, requiresEdit)
-        if (neighborNode.h < this.bestNode.h) this.bestNode = neighborNode
-        if (!requiresEdit && neighborNode.h < this.bestWalkingNode.h) this.bestWalkingNode = neighborNode
-        if (update) {
-          this.openHeap.update(neighborNode)
+        const neighborNode = new PathNode(neighborData, gFromThisNode, heuristic, node, requiresDig)
+        this.openDataMap.set(neighborData.hash, neighborNode)
+        if (neighborNode.h < this.bestNode.h || queued === this.bestNode) this.bestNode = neighborNode
+        // A cheaper scaffold route can replace a queued walk to the same cell.
+        // Keep the unedited path available for incomplete results.
+        if (!neighborNode.requiresEdit && (neighborNode.h < this.bestWalkingNode.h || queued === this.bestWalkingNode)) this.bestWalkingNode = neighborNode
+        if (queued) {
+          this.openHeap.replace(queued, neighborNode)
         } else {
           this.openHeap.push(neighborNode)
         }
@@ -143,10 +123,9 @@ class AStar {
   }
 
   bestProgress () {
-    // Reaching the closest geometric point can require digging immediately,
-    // even while the frontier still contains the walking detour. Only once
-    // that frontier is exhausted can an incomplete search propose edits.
-    if (this.preferWalking && (!this.openHeap.peek().requiresEdit || this.bestWalkingNode.h <= this.bestNode.h)) {
+    // Incomplete searches report walking progress while a route without
+    // digging is still possible. A complete route can use scaffolding.
+    if (this.preferNoDig && (!this.openHeap.peek().requiresDig || this.bestWalkingNode.h <= this.bestNode.h)) {
       return this.bestWalkingNode
     }
     return this.bestNode

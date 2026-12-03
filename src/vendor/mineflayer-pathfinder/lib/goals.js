@@ -359,28 +359,11 @@ class GoalInvert extends Goal {
   }
 }
 
-class GoalFollow extends Goal {
+class GoalFollow extends GoalNear {
   constructor (entity, range) {
-    super()
+    const { x, y, z } = entity.position
+    super(x, y, z, range)
     this.entity = entity
-    this.x = Math.floor(entity.position.x)
-    this.y = Math.floor(entity.position.y)
-    this.z = Math.floor(entity.position.z)
-    this.rangeSq = range * range
-  }
-
-  heuristic (node) {
-    const dx = this.x - node.x
-    const dy = this.y - node.y
-    const dz = this.z - node.z
-    return distanceXZ(dx, dz) + Math.abs(dy)
-  }
-
-  isEnd (node) {
-    const dx = this.x - node.x
-    const dy = this.y - node.y
-    const dz = this.z - node.z
-    return (dx * dx + dy * dy + dz * dz) <= this.rangeSq
   }
 
   hasChanged () {

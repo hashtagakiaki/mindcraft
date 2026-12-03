@@ -596,7 +596,7 @@ function testBudgetOutPrefersWalkingProgress () {
   const { goals } = pathfinderFork()
   const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
-  bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0))
+  bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'timeout')
   assert.deepEqual(updates.at(-1).end, { x: 2, z: 0 }, 'timeout advances only along the walking branch')
@@ -605,15 +605,30 @@ function testBudgetOutPrefersWalkingProgress () {
   bot.pathfinder.setGoal(null)
 }
 
-async function testBudgetOutCanEnterASolidGoalRegion () {
+function testPillarSearchDoesNotExhaustTheGround () {
   const { goals } = pathfinderFork()
+  const names = new Map()
+  for (let y = 64; y <= 67; y++) names.set(`2,${y},0`, 'stone')
+  const { bot, digs, updates } = searchBot(names, new Vec3(0.5, 64, 0.5), { dirt: 8 })
+  bot.pathfinder.thinkTimeout = 500
+  bot.pathfinder.tickTimeout = 1
+  bot.pathfinder.setGoal(new goals.GoalBlock(2, 68, 0))
+  tickWithClock(bot, 15, () => updates.at(-1).status === 'partial')
+  bot.pathfinder.setGoal(null)
+  assert.equal(updates.at(-1).status, 'success', 'a scaffold route can finish while the plain still has walking candidates')
+  assert.ok(updates.at(-1).edits > 0, 'the complete route places scaffolds')
+  assert.ok(updates.filter(update => update.status === 'partial').every(update => update.edits === 0))
+  assert.deepEqual(digs, [])
+}
+
+async function testBudgetOutCanEnterASolidGoalRegion (goal) {
   const names = new Map([['0,64,0', 'short_grass']])
   const { bot, digs, updates, generations } = searchBot(names, new Vec3(0.5, 64, 0.5))
   // The goal's radius lies wholly in stone under an open plain. Searching the
   // plain first spends the budget on cells that cannot reach the goal.
   bot.pathfinder.thinkTimeout = 25
   bot.pathfinder.tickTimeout = 1
-  bot.pathfinder.setGoal(new goals.GoalNear(0, 60, 0, 1))
+  bot.pathfinder.setGoal(goal)
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'timeout')
   assert.ok(updates.at(-1).edits > 0)
@@ -960,7 +975,10 @@ async function main () {
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
   testBudgetOutPrefersWalkingProgress()
-  await testBudgetOutCanEnterASolidGoalRegion()
+  testPillarSearchDoesNotExhaustTheGround()
+  const { goals } = pathfinderFork()
+  await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalNear(0, 60, 0, 1))
+  await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalFollow({ position: new Vec3(0.5, 60.5, 0.5) }, 1))
   testRouteBrakesWhenItsNextStepCannotRun()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()

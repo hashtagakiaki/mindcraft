@@ -473,7 +473,7 @@ function inject (bot) {
   })
 
   // autonomy fork: partial routes stop before their first edit. A* can
-  // propose edits on timeout once it has ruled out an unedited route. The
+  // propose edits on timeout once it has ruled out a route without digging. The
   // installed route keeps its edits through its own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
