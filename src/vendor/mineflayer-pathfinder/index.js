@@ -454,28 +454,25 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: only a completed search may edit the world. The best path of
-  // a partial, timed-out or exhausted search leads toward the goal through edits
-  // that the completed search may avoid; upstream dug them at once (movement
-  // bench, 2026-12-02: bare-hand stone beside a walkable detour). Such a result
-  // is cut before its first edit node, so the bot walks only that far while the
-  // search continues. The result is installed only if no listener ended this
-  // generation meanwhile (goto clears its goal on a failed search; upstream then
-  // still executed that result with no goal set).
+  // autonomy fork: while a search can still find a cheaper route, walk only
+  // up to its first edit. Once the think budget expires, use its best route.
+  // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
     const generation = search.generation
     result.generation = generation
-    if (result.status !== 'success') {
+    if (result.status === 'partial') {
       const firstEdit = result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
       if (firstEdit >= 0) {
         result.withheldNodes = result.path.length - firstEdit
         result.path.length = firstEdit
       }
     }
+    if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []
     search.status = result.status
     bot.emit('path_update', result)
+    // A listener can end this generation while handling its result.
     if (search?.generation !== generation) return
-    path = result.status === 'partial' && stateMovements.waitForFullPath ? [] : result.path
+    path = result.status === 'noPath' ? [] : result.path
   }
 
   function startSearch () {
@@ -525,7 +522,7 @@ function inject (bot) {
       pathFromPlayer(results.path)
       const target = path[0]
       installSearchResult(results)
-      // autonomy fork: every partial result starts again at the search start,
+      // autonomy fork: every continued result starts again at the search start,
       // and pathFromPlayer trims the nodes the bot has reached before the
       // centered arrival check below can see them. Upstream never counted that
       // progress, so a search running longer than the stuck timeout reset the
@@ -766,6 +763,8 @@ function inject (bot) {
         if (!dynamicGoal && stateGoal && stateGoal.isEnd(gotoUtil.goalPosition(bot))) {
           bot.emit('goal_reached', stateGoal)
           stateGoal = null
+        } else if (search?.status === 'timeout') {
+          resetPath('timeout_path_complete', false)
         }
         fullStop()
         return

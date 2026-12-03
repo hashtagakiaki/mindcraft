@@ -160,7 +160,7 @@ async function testGotoContract () {
     const bot = gotoBot()
     const goal = { isEnd: () => false }
     const moving = goto(bot, goal)
-    bot.emit('path_update', { status, path: [{ x: 1 }] })
+    bot.emit('path_update', { status, path: status === 'noPath' ? [{ x: 1 }] : [] })
     await rejects(moving, { name: status === 'timeout' ? 'Timeout' : 'NoPath' })
   }
   {
@@ -593,20 +593,27 @@ function testPartialSearchWithholdsEdits () {
   assert.ok(updates.every(update => update.generation === 1))
 }
 
-// A search that runs out of its think time ends the generation; its best route is walked only up to
-// the first edit (no goto here: a dynamic goal keeps the result), and no block is dug.
-function testBudgetOutWithholdsEdits () {
+// The same route is withheld while partial and can dig once its think budget expires.
+async function testBudgetOutExecutesEdits () {
   const { goals } = pathfinderFork()
   const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(2.5, 64, 0.5))
-  bot.pathfinder.thinkTimeout = 50
-  bot.pathfinder.setGoal(new goals.GoalBlock(6, 64, 0), true)
-  tickWithClock(bot, 40)
-  const last = updates.at(-1)
-  assert.equal(last.status, 'timeout', JSON.stringify(updates.slice(-3)))
-  assert.ok(last.withheldNodes > 0 && last.edits === 0, JSON.stringify(last))
+  bot.pathfinder.thinkTimeout = 25
+  const moving = bot.pathfinder.goto(new goals.GoalBlock(6, 64, 0))
+  moving.catch(() => {})
+  tickWithClock(bot, 2, tick => {
+    if (tick !== 0) return
+    assert.equal(updates.at(-1).status, 'partial')
+    assert.ok(updates.at(-1).withheldNodes > 0)
+    assert.deepEqual(digs, [], 'the in-progress route digs nothing')
+  })
+  assert.equal(updates.at(-1).status, 'timeout')
   assert.equal(bot.pathfinder.isSearching(), false, 'a timed-out generation is not searching')
-  assert.deepEqual(digs, [], 'the budget-out route digs nothing')
+  assert.equal(updates.at(-1).withheldNodes, 0)
+  assert.ok(updates.at(-1).edits > 0)
+  assert.equal(digs[0]?.x, 3, 'goto starts digging the budget-out route')
+  await sleep(0)
   bot.pathfinder.setGoal(null)
+  await assert.rejects(moving, { name: 'GoalChanged' })
 }
 
 // A listener that ends the generation while its result is being reported (goto clears its goal on a
@@ -711,7 +718,7 @@ async function main () {
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
   testPartialSearchWithholdsEdits()
-  testBudgetOutWithholdsEdits()
+  await testBudgetOutExecutesEdits()
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
   testCostCappedExhaustion()
