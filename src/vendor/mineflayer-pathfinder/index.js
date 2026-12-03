@@ -163,7 +163,7 @@ function inject (bot) {
     lockPlaceBlock.release()
     lockUseBlock.release()
     stateMovements.clearCollisionIndex()
-    if (clearStates) bot.clearControlStates()
+    if (clearStates) stopMovement()
     if (stopPathing) return stop()
   }
 
@@ -358,18 +358,36 @@ function inject (bot) {
     return block.position.plus(p)
   }
 
+  function brakeHorizontalMotion () {
+    // Releasing keys alone still lets inertia carry the bot past the stop.
+    bot.entity.velocity.x = 0
+    bot.entity.velocity.z = 0
+  }
+
+  function stopMovement () {
+    bot.clearControlStates()
+    bot.jumpQueued = false
+    brakeHorizontalMotion()
+  }
+
+  function holdRoutePosition () {
+    bot.setControlState('forward', false)
+    bot.setControlState('back', false)
+    bot.setControlState('sprint', false)
+    // Keep buoyancy in liquids and the jump of an in-flight scaffold placement.
+    if (!placing && !bot.entity.isInWater && !bot.entity.isInLava) {
+      bot.setControlState('jump', false)
+      bot.jumpQueued = false
+    }
+    brakeHorizontalMotion()
+  }
+
   /**
    * Stop the bot's movement and recenter to the center off the block when the bot's hitbox is partially beyond the
    * current blocks dimensions.
    */
   function fullStop () {
-    bot.clearControlStates()
-
-    // Force horizontal velocity to 0 (otherwise inertia can move us too far)
-    // Kind of cheaty, but the server will not tell the difference
-    bot.entity.velocity.x = 0
-    bot.entity.velocity.z = 0
-
+    stopMovement()
     // Make sure our bounding box don't collide with neighboring blocks
     // otherwise recenter the position (never onto a column without support).
     const center = recenterTarget(position => bot.blockAt(position), bot.entity.position, bot.entity.onGround)
@@ -569,6 +587,9 @@ function inject (bot) {
     }
 
     if (path.length === 0) {
+      // A later partial result can lose its whole executable prefix. Never
+      // keep steering past the supported steps of the previously installed path.
+      if (stateGoal) holdRoutePosition()
       return
     }
 
@@ -577,14 +598,21 @@ function inject (bot) {
 
     // Handle digging
     if (digging || nextPoint.toBreak.length > 0) {
-      if (!digging && (bot.entity.onGround || bot.entity.isInWater)) {
+      if (!digging) {
+        if (!bot.entity.onGround && !bot.entity.isInWater) {
+          holdRoutePosition()
+          return
+        }
         const b = nextPoint.toBreak.shift()
         const position = new Vec3(b.x, b.y, b.z)
         const current = stateMovements.getBlock(position, 0, 0, 0)
         // A stale dig can be skipped once its cell is clear for the intended
         // operation. Traversable blocks can still occupy a scaffold target.
         if (current.safe && (current.replaceable || !nextPoint.toPlace.some(edit => !edit.useOne &&
-          edit.x + edit.dx === b.x && edit.y + edit.dy === b.y && edit.z + edit.dz === b.z))) return
+          edit.x + edit.dx === b.x && edit.y + edit.dy === b.y && edit.z + edit.dz === b.z))) {
+          holdRoutePosition()
+          return
+        }
         digging = true
         const block = bot.blockAt(position, false)
         const eye = bot.entity.position.offset(0, bot.entity.eyeHeight ?? 1.62, 0)

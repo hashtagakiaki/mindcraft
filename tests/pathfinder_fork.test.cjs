@@ -593,6 +593,45 @@ function testPartialSearchWithholdsEdits () {
   assert.ok(updates.every(update => update.generation === 1))
 }
 
+function testRouteBrakesWhenItsNextStepCannotRun () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  for (const { status, onGround, inWater } of [
+    { status: 'partial', onGround: true, inWater: false },
+    { status: 'partial', onGround: false, inWater: false },
+    { status: 'partial', onGround: false, inWater: true },
+    { status: 'success', onGround: false, inWater: false }
+  ]) {
+    const { bot, digs, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    const edit = new Move(0, 64, 1, 0, 1, [new Vec3(0, 64, 1)])
+    const context = { compute: () => ({ status, path: [edit], time: 0, visitedNodes: 2 }) }
+    bot.pathfinder.getPathFromTo = function * () {
+      yield { result: { status: 'partial', path: [new Move(1, 64, 0, 0, 1)], time: 0, visitedNodes: 1 },
+        astarContext: context }
+    }
+    bot.pathfinder.setGoal(new goals.GoalBlock(2, 64, 0))
+    tickWithClock(bot, 1)
+    assert.equal(bot.pathfinder.isMoving(), true, 'the first partial result has a walkable prefix')
+    // Start the next tick with the inputs and momentum of the previous route.
+    Object.assign(bot.entity, { onGround, isInWater: inWater })
+    bot.entity.velocity.set(0.2, -0.1, -0.1)
+    bot.setControlState('forward', true)
+    bot.setControlState('sprint', true)
+    bot.setControlState('jump', true)
+    bot.jumpQueued = true
+
+    tickWithClock(bot, 1)
+    assert.equal(updates.at(-1).generation, 1)
+    assert.equal(updates.at(-1).withheldNodes, status === 'partial' ? 1 : 0)
+    assert.equal(bot.getControlState('forward'), false, 'the previous route must stop steering')
+    assert.equal(bot.getControlState('sprint'), false)
+    assert.equal(bot.getControlState('jump'), inWater, 'keep buoyancy while waiting in water')
+    assert.equal(bot.jumpQueued, inWater)
+    assert.deepEqual(bot.entity.velocity.toArray(), [0, -0.1, 0], 'brake only horizontal movement')
+    assert.deepEqual(digs, [])
+  }
+}
+
 // A timed-out goto can edit from partial routes after a block update starts a new search.
 async function testBudgetOutExecutesEdits () {
   const { goals } = pathfinderFork()
@@ -866,6 +905,7 @@ async function main () {
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
   testPartialSearchWithholdsEdits()
+  testRouteBrakesWhenItsNextStepCannotRun()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()
   await testBudgetOutWithoutProgress()
