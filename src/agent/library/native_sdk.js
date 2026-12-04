@@ -145,7 +145,7 @@ s('activateNearestBlock', { blockType: text(), position: optional(position()) },
 s('showVillagerTrades', { entityId: field('nonnegativeInteger') }, 'Read and return structured trades from the specified villager entity ID.', a => [a.entityId], { kind: 'query' });
 s('tradeWithVillager', { entityId: field('nonnegativeInteger'), index: positiveInt({ description: 'Trade index, one-based.' }), times: positiveInt() }, 'Execute a specified villager trade times times. Returns requested, confirmed and remaining trade counts (unit:"trade") confirmed from received output; a use limit or unconfirmed output fails as partial/unknown.', a => [a.entityId, a.index, a.times]);
 s('digDown', { distance: positiveInt({ default: 10, description: 'Vertical blocks to dig.' }) }, 'Dig down, stopping at water/lava or unsafe falls.', a => [a.distance]);
-s('goToSurface', {}, 'Find and navigate to the surface.', () => []);
+s('goToSurface', {}, 'Find and navigate to the surface. A failed route preserves its navigation code and details; arrival_unconfirmed means the route ended without confirmed surface arrival.', () => []);
 s('useToolOn', { toolName: text(), targetName: text({ description: 'Block or entity type; use useItem for activation without a target.' }) }, 'Equip tool (or "hand") and use on nearest entity/block.', a => [a.toolName, a.targetName], { constraint: (a, fail) => {
     if (a.targetName.toLowerCase() === 'nothing') fail('targetName', 'a block or entity type; use skills.useItem({itemName}) for activation without a target');
 } });

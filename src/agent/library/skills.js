@@ -5877,6 +5877,7 @@ export async function goToSurface(bot) {
     }
     let moved = false;
     let navigationFailure = null;
+    let navigationCause = null;
     try {
         moved = await goToGoal(bot, goal, movements);
         requireActiveTarget(bot);
@@ -5891,6 +5892,7 @@ export async function goToSurface(bot) {
     } catch (error) {
         if (isActionCancelled(bot, context)) return false;
         navigationFailure = String(error?.message ?? error);
+        navigationCause = error?.navigation ?? null;
     }
     const nearestCandidate = surfaceCandidates
         .map(candidate => ({
@@ -5904,7 +5906,8 @@ export async function goToSurface(bot) {
         onGround: bot.entity.onGround === true,
         safeCandidateCount: surfaceCandidates.length, nearestCandidate, navigationFailure,
     };
-    return failSkill(bot, 'arrival_unconfirmed', `Surface navigation ended without confirmed arrival at a safe surface. Diagnostic: ${JSON.stringify(diagnostics)}`, { diagnostics });
+    return failSkill(bot, navigationCause?.code ?? 'arrival_unconfirmed', `Surface navigation ended without confirmed arrival at a safe surface. Diagnostic: ${JSON.stringify(diagnostics)}`,
+        { diagnostics, ...(navigationCause ? { navigation: navigationCause } : {}) });
 }
 
 export async function useToolOn(bot, toolName, targetName) {

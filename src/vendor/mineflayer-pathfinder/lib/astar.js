@@ -79,7 +79,7 @@ class AStar {
         return this.makeResult('partial', this.bestProgress())
       }
       if (performance.now() - this.startTime > this.timeout) { // total compute time
-        return this.makeResult('timeout', this.bestProgress())
+        return this.makeResult('timeout', this.bestNode)
       }
       const node = this.openHeap.pop()
       if (this.goal.isEnd(node.data)) {
@@ -123,7 +123,7 @@ class AStar {
   }
 
   bestProgress () {
-    // Incomplete searches report walking progress while a route without
+    // Partial results report walking progress while a route without
     // digging is still possible. A complete route can use scaffolding.
     if (this.preferNoDig && (!this.openHeap.peek().requiresDig || this.bestWalkingNode.h <= this.bestNode.h)) {
       return this.bestWalkingNode

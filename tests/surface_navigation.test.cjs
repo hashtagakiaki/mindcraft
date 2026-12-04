@@ -64,7 +64,7 @@ function makeBot() {
       assert.equal(this.movements.allow1by1towers, false)
       assert.equal(this.movements.canOpenDoors, false)
       assert.equal(this.movements.infiniteLiquidDropdownDistance, false)
-      if (bot.failNavigation) throw new Error('fixture path failure')
+      if (bot.failNavigation) throw Object.assign(new Error('fixture path failure'), { name: bot.failNavigation })
       if (bot.leavePosition) return
       const selected = goal.goals.find(candidate => bot.reachable?.has(key(candidate.x, candidate.y, candidate.z))) ?? goal.goals[0]
       bot.entity.position = new Vec3(selected.x + 0.5, selected.y, selected.z + 0.5)
@@ -88,13 +88,17 @@ async function main() {
       const operation = { bot, nativeNavigationNoEdits: true, signal: new AbortController().signal,
         root: { id: null, activeChild: null, closed: false, phase: 'main' }, pending: new Set(), accepting: true,
         calls: [], facts: [], uncertain: [], diagnostics: [], sequence: 0, waitSequence: 0 }
+      bot.operation = operation
       return runOwnedOperation(operation, () => goToSurface(bot))
     }
 
     let bot = makeBot()
     bot.fillSurface()
-    bot.failNavigation = true
+    bot.failNavigation = 'Timeout'
     assert.equal(await runSurface(bot), false, 'path failure does not become a surface success')
+    const surfaceFailure = bot.operation.calls.find(call => call.skill === 'skills.goToSurface').result
+    assert.equal(surfaceFailure.code, 'search_limit', 'surface navigation preserves the search failure')
+    assert.equal(surfaceFailure.navigation.code, 'search_limit')
 
     bot = makeBot()
     bot.fillSurface()

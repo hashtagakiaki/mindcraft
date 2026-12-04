@@ -436,6 +436,17 @@ function inject (bot) {
     return true
   }
 
+  // autonomy fork: reaching the goal ends its search generation. Upstream kept
+  // a partial search running, which installed further routes after goto settled.
+  function reachGoal () {
+    const goal = stateGoal
+    stateGoal = null
+    path = []
+    resetPath('goal_reached', false)
+    fullStop()
+    bot.emit('goal_reached', goal)
+  }
+
   function stop () {
     routeEditGeneration++
     stopPathing = false
@@ -472,9 +483,10 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: partial routes stop before their first edit. A* can
-  // propose edits on timeout once it has ruled out a route without digging. The
-  // installed route keeps its edits through its own digs (see blockUpdate).
+  // autonomy fork: partial routes stop before their first edit. A timeout
+  // returns the closest route with its edits, and each reached node rechecks the
+  // goal before the next edit. The installed route keeps its edits through its
+  // own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
   function installSearchResult (result) {
     const generation = search.generation
@@ -576,11 +588,7 @@ function inject (bot) {
       lastNodeTime = performance.now()
       if (stateGoal && stateMovements) {
         if (stateGoal.isEnd(gotoUtil.goalPosition(bot))) {
-          if (!dynamicGoal) {
-            bot.emit('goal_reached', stateGoal)
-            stateGoal = null
-            fullStop()
-          }
+          if (!dynamicGoal) reachGoal()
         } else if (!pathUpdated) {
           pathUpdated = true
           startSearch()
@@ -807,13 +815,15 @@ function inject (bot) {
       }
       search.lastReached = nextPoint
       path.shift()
+      // Edits can expose an interaction target before the end of a timed-out
+      // route. Re-evaluate the real world at each reached node before starting
+      // the next edit, including an edit that would destroy the target itself.
+      if (!dynamicGoal && stateGoal && stateGoal.isEnd(gotoUtil.goalPosition(bot))) {
+        reachGoal()
+        return
+      }
       if (path.length === 0) { // done
-        // If the block the bot is standing on is not a full block only checking for the floored position can fail as
-        // the distance to the goal can get greater then 0 when the vector is floored.
-        if (!dynamicGoal && stateGoal && stateGoal.isEnd(gotoUtil.goalPosition(bot))) {
-          bot.emit('goal_reached', stateGoal)
-          stateGoal = null
-        } else if (search?.status === 'timeout') {
+        if (search?.status === 'timeout') {
           resetPath('timeout_path_complete', false)
         }
         fullStop()

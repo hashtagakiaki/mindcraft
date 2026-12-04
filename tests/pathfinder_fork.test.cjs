@@ -592,17 +592,35 @@ function testSearchPrefersWalkingDetour () {
   assert.ok(updates.every(update => update.generation === 1))
 }
 
-function testBudgetOutPrefersWalkingProgress () {
+function testBudgetOutUsesBestProgress () {
   const { goals } = pathfinderFork()
   const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
   bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'timeout')
-  assert.deepEqual(updates.at(-1).end, { x: 2, z: 0 }, 'timeout advances only along the walking branch')
-  assert.equal(updates.at(-1).edits, 0)
-  assert.deepEqual(digs, [])
+  assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'timeout advances through the closest candidate')
+  assert.ok(updates.at(-1).edits > 0, 'timeout can execute its planned edit')
   bot.pathfinder.setGoal(null)
+}
+
+function testGoalRecheckedBeforeNextRouteEdit () {
+  const { goals } = pathfinderFork()
+  const { bot, digs, generations } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
+  bot.pathfinder.thinkTimeout = 25
+  const goal = new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1)
+  let exposed = false
+  goal.isEnd = node => exposed && node.x === 2
+  let reached = false
+  bot.on('goal_reached', () => { reached = true })
+  bot.pathfinder.setGoal(goal)
+  tickWithClock(bot, 2)
+  exposed = true
+  bot.entity.position = new Vec3(2.5, 64, 0.5)
+  tickWithClock(bot, 1)
+  assert.equal(reached, true, 'a goal exposed along the route ends navigation')
+  assert.deepEqual(digs, [], 'the following wall edit is not started')
+  assert.equal(generations.at(-1).reason, 'goal_reached', 'reaching the goal ends the search generation')
 }
 
 function testPillarSearchDoesNotExhaustTheGround () {
@@ -974,7 +992,8 @@ async function main () {
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
-  testBudgetOutPrefersWalkingProgress()
+  testBudgetOutUsesBestProgress()
+  testGoalRecheckedBeforeNextRouteEdit()
   testPillarSearchDoesNotExhaustTheGround()
   const { goals } = pathfinderFork()
   await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalNear(0, 60, 0, 1))
