@@ -1471,7 +1471,10 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                         continue;
                     }
                     if (distance < 3.4) retreating = true;
-                    else if (distance > 4.4) retreating = false;
+                    // Knockback can leave a target stationary between the
+                    // retreat goal and the old 4.4 exit threshold. Pursue as
+                    // soon as it is outside the striker's actual reach.
+                    else if (distance > MELEE_ATTACK_RANGE) retreating = false;
                     if (striker.target?.id !== target.id) {
                         await restoreCombatWeapon();
                         if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
@@ -1496,7 +1499,7 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                         const goal = target.name === 'creeper'
                             ? distanceBandGoal(target, CREEPER_STRIKE_MIN_DISTANCE, CREEPER_STRIKE_MAX_DISTANCE)
                             : retreating
-                            ? allRetreatGoals(targets.map(opponent => new pf.goals.GoalInvert(follow(opponent, 3.9))))
+                            ? allRetreatGoals(targets.map(opponent => new pf.goals.GoalInvert(follow(opponent, 3.2))))
                             : follow(target, 2.9);
                         hazardWatch.setGoal(goal);
                         motionKey = key;

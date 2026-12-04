@@ -418,6 +418,36 @@ async function main() {
         await following
       }
     }
+    // A knocked-back enemy can stop between melee reach and the old retreat
+    // threshold. Combat must pursue again instead of waiting out of reach.
+    {
+      const bot = makeBot(), target = enemy(31, 2.5, 'skeleton')
+      bot.entities[31] = target
+      bot.nearestEntity = predicate => Object.values(bot.entities).find(predicate) ?? null
+      bot.inventory.slots = []
+      bot.getEquipmentDestSlot = slot => ({ hand: 36, 'off-hand': 45 })[slot]
+      bot.equip = async () => {}
+      bot.lookAt = async () => {}
+      bot.attack = async () => {}
+      bot.deactivateItem = () => {}
+      bot.setControlState = () => {}
+      bot.getControlState = () => false
+      const until = async predicate => {
+        const end = Date.now() + 3000
+        while (!predicate() && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+        return predicate()
+      }
+      const fight = skills.defendSelf(bot, 8)
+      try {
+        assert.ok(await until(() => bot.installed.length === 1), 'combat starts its retreat')
+        target.position.x = 4.7
+        assert.ok(await until(() => bot.installed.length >= 2), 'enemy outside melee reach causes pursuit')
+        assert.equal(bot.installed.at(-1).constructor.name, 'GoalFollow')
+      } finally {
+        bot.interrupt_code = true
+        await fight
+      }
+    }
     // A hazard during combat: the strikes stop at once, the shared egress runs,
     // and the fight then reinstalls its own goal and strikes again.
     {
