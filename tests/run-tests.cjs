@@ -428,6 +428,20 @@ async function testNavigation(root) {
   assert.equal(bot.exploreGoalY, 1, 'a bot underground still aims at the column surface')
   const secondLeg = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 12 })
   assert.ok(secondLeg.travelled > firstLeg.travelled, 'a call starting where the previous one ended continues its trail origin')
+  // A route that repeatedly returns to a previously visited point is not exploration progress.
+  bot = makeBot()
+  bot.navigation.blocks = []
+  bot.entity.position = movablePosition(0, 0)
+  bot.blockAt = groundAt
+  bot.exploreSteps = 0
+  bot.pathfinder.goto = async () => {
+    await delay(5)
+    bot.entity.position = movablePosition(++bot.exploreSteps % 2 ? 32 : 0, 0)
+  }
+  const cycling = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 500 })
+  assert.equal(cycling.status, 'blocked', 'revisiting the same two locations must not consume the exploration budget')
+  assert.equal(cycling.code, 'search_limit', 'exhausting directions without new ground reports search_limit')
+  assert.ok(cycling.steps <= 9, 'the same two locations do not reset the direction counter')
   // Entity search shares the wander loop and ends when a listed entity is observed; the bot itself never matches.
   bot = makeBot()
   bot.navigation.entities = [bot.entity]

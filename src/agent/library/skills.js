@@ -4767,6 +4767,7 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
     const trail = exploreTrails.get(bot);
     const resumed = trail && flat(trail.end, position()) <= 2 * stepDistance;
     const start = resumed ? trail.origin : position().clone();
+    const visited = resumed ? trail.visited : [position().clone()];
     let heading = resumed ? trail.heading : Math.random() * 2 * Math.PI;
     let steps = 0;
     let failures = 0;
@@ -4776,7 +4777,7 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
     const summary = () => ({ steps, failedSteps, travelled: Math.round(flat(position(), start)), elapsedMs: Date.now() - startedAt });
     const failure = () => ({ lastStepFailure, ...summary() });
     const finish = result => {
-        exploreTrails.set(bot, { origin: start, end: position().clone(), heading });
+        exploreTrails.set(bot, { origin: start, end: position().clone(), heading, visited });
         log(bot, JSON.stringify(result));
         return result;
     };
@@ -4812,10 +4813,17 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
             lastFailure = lastStepFailure = { code, reason: String(err?.message ?? err), navigation: err.navigation };
         }
         const moved = flat(position(), before);
-        if (moved >= stepDistance / 4) {
+        const newGround = visited.every(point => flat(position(), point) >= stepDistance / 2);
+        if (moved >= stepDistance / 4 && newGround) {
+            visited.push(position().clone());
             heading = Math.atan2(position().z - before.z, position().x - before.x);
             failures = 0;
-        } else failures++;
+        } else {
+            if (moved >= stepDistance / 4) {
+                lastFailure = { code: 'search_limit', reason: 'Exploration returned to previously visited ground.' };
+            }
+            failures++;
+        }
     }
 }
 
