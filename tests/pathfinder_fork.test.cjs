@@ -582,7 +582,7 @@ function testSearchPrefersWalkingDetour () {
   bot.pathfinder.setGoal(null)
   const partial = updates.filter(update => update.status === 'partial')
   assert.ok(waitedWhileSearching > 70, `the bot waited longer than the 3.5 s stuck timeout: ${waitedWhileSearching} ticks`)
-  assert.ok(partial.every(update => update.edits === 0 && update.withheldNodes === 0), 'the search reports walking candidates')
+  assert.ok(partial.every(update => update.edits === 0 && update.end === undefined), 'the unfinished search does not install a walking prefix')
   assert.equal(updates.at(-1).status, 'success')
   assert.equal(updates.at(-1).edits, 0, 'the completed search walks around the wall')
   assert.deepEqual(digs, [], 'no block was dug')
@@ -698,7 +698,7 @@ function testRouteBrakesWhenItsNextStepCannotRun () {
     }
     bot.pathfinder.setGoal(new goals.GoalBlock(2, 64, 0))
     tickWithClock(bot, 1)
-    assert.equal(bot.pathfinder.isMoving(), true, 'the first partial result has a walkable prefix')
+    assert.equal(bot.pathfinder.isMoving(), false, 'the first partial result remains uncommitted')
     // Start the next tick with the inputs and momentum of the previous route.
     Object.assign(bot.entity, { onGround, isInWater: inWater })
     bot.entity.velocity.set(0.2, -0.1, -0.1)
@@ -717,6 +717,30 @@ function testRouteBrakesWhenItsNextStepCannotRun () {
     assert.deepEqual(bot.entity.velocity.toArray(), [0, -0.1, 0], 'brake only horizontal movement')
     assert.deepEqual(digs, [])
   }
+}
+
+// An unfinished best route can enter a one-way dead end before A* discovers the detour.
+// Neither walking nor edits may commit that provisional route.
+function testPartialRouteWaitsForTheSettledDetour () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  const { bot, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+  const provisional = new Move(1, 62, 0, 0, 1)
+  const detour = new Move(0, 64, 1, 0, 1)
+  const context = { compute: () => ({ status: 'success', path: [detour], time: 1, visitedNodes: 2 }) }
+  bot.pathfinder.getPathFromTo = function * () {
+    yield { result: { status: 'partial', path: [provisional], time: 0, visitedNodes: 1 }, astarContext: context }
+  }
+  bot.pathfinder.setGoal(new goals.GoalBlock(0, 64, 2))
+  tickWithClock(bot, 1)
+  assert.equal(bot.pathfinder.isMoving(), false)
+  assert.equal(updates.at(-1).withheldNodes, 1)
+  assert.deepEqual(bot.entity.position.toArray(), [0.5, 64, 0.5])
+  tickWithClock(bot, 1)
+  assert.equal(updates.at(-1).status, 'success')
+  assert.deepEqual(updates.at(-1).end, { x: 0, z: 1 })
+  assert.equal(bot.pathfinder.isMoving(), true)
+  bot.pathfinder.setGoal(null)
 }
 
 // A timed-out route keeps its edits until the bot walks it: its own dug cells
@@ -784,26 +808,15 @@ async function testBudgetOutAfterWalking () {
   const goal = new goals.GoalBlock(3, 64, 0)
   const moving = bot.pathfinder.goto(goal)
   moving.catch(() => {})
-  tickWithClock(bot, 3, tick => {
-    if (tick === 0) {
-      assert.equal(updates.at(-1).status, 'partial')
-      assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 })
-      bot.entity.position.x = 1.5
-    } else if (tick === 1) {
-      assert.equal(updates.at(-1).status, 'partial')
-      assert.equal(bot.pathfinder.isMoving(), false, 'the bot consumed the partial route')
-      // Drift within the reached block, outside the movement loop's arrival tolerance.
-      bot.entity.position.x = 1.75
-    }
-  })
+  tickWithClock(bot, 3)
   assert.equal(updates.at(-1).status, 'timeout')
-  assert.equal(updates.at(-1).end, undefined, 'the timeout does not reissue the already reached node')
-  assert.equal(bot.pathfinder.goal, goal, 'goto remains pending through a timeout after progress')
-
+  assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 }, 'the settled timeout executes walking progress')
+  bot.entity.position.x = 1.5
+  tickWithClock(bot, 1)
   bot.pathfinder.thinkTimeout = 5000
   bot.pathfinder.tickTimeout = 40
   bot.pathfinder.movements.exclusionAreasStep.pop()
-  tickWithClock(bot, 3, tick => { bot.entity.position.x = 2.5 + tick })
+  tickWithClock(bot, 4, tick => { bot.entity.position.x = 2.5 + tick })
   assert.equal(bot.pathfinder.goal, null, 'the restarted search reached the original goal')
   await moving
   assert.deepEqual(generations.filter(event => event.event === 'started').map(({ generation, reason }) => [generation, reason]),
@@ -838,8 +851,8 @@ async function testBudgetOutAfterBobbingInPlace () {
   moving.catch(() => {})
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'partial')
-  assert.deepEqual(updates.at(-1).end, { x: 0, z: 0 }, 'the best route rises to the water surface in the starting column')
-  assert.equal(bot.pathfinder.isMoving(), false, 'the bot is already within arrival tolerance of the surface node')
+  assert.equal(updates.at(-1).end, undefined, 'the unfinished water route is withheld')
+  assert.equal(bot.pathfinder.isMoving(), false, 'the partial route is withheld while the bot floats')
   tickWithClock(bot, 4)
   assert.equal(bot.pathfinder.goal, null, 'arriving within the starting spot does not earn a new search')
   await assert.rejects(moving, { name: 'Timeout' })
@@ -1015,6 +1028,7 @@ async function main () {
   await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalNear(0, 60, 0, 1))
   await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalFollow({ position: new Vec3(0.5, 60.5, 0.5) }, 1))
   testRouteBrakesWhenItsNextStepCannotRun()
+  testPartialRouteWaitsForTheSettledDetour()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()
   await testBudgetOutWithoutProgress()
