@@ -621,9 +621,9 @@ function testGoalRecheckedBeforeNextRouteEdit () {
   const { goals } = pathfinderFork()
   const { bot, digs, generations } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
-  // This test exercises the edit route after walking has been ruled out.
-  bot.pathfinder.movements.waitForFullPath = true
   const goal = new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1)
+  // Exercise a timed-out edit route for a goal known to require editing.
+  goal.requiresTerrainEdit = () => true
   let exposed = false
   goal.isEnd = node => exposed && node.x === 2
   let reached = false
