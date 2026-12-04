@@ -495,13 +495,20 @@ function inject (bot) {
     if (result.status === 'partial') {
       // A static goal can wait for a settled route: a provisional walk may
       // enter a one-way dead end. Dynamic pursuit must keep up with a moving
-      // goal, so it may walk the prefix but never executes unfinished edits.
-      const firstEdit = dynamicGoal
-        ? result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
+      // goal, so it may walk the prefix but never commits to it: it stops
+      // before unfinished edits and before a drop deeper than maxDropDown,
+      // which only water can land and walking cannot climb back.
+      let above = Math.floor(search.start.y)
+      const firstCommitment = dynamicGoal
+        ? result.path.findIndex(node => {
+          const drop = above - Math.floor(node.y)
+          above = Math.floor(node.y)
+          return node.toBreak.length > 0 || node.toPlace.length > 0 || drop > stateMovements.maxDropDown
+        })
         : 0
-      if (firstEdit >= 0) {
-        result.withheldNodes = result.path.length - firstEdit
-        result.path.length = firstEdit
+      if (firstCommitment >= 0) {
+        result.withheldNodes = result.path.length - firstCommitment
+        result.path.length = firstCommitment
       }
     }
     if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []

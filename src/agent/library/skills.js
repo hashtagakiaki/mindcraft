@@ -316,7 +316,9 @@ function isActionCancelled(bot, context) {
 
 function routeMovements(bot, movementOverride = null, positionPolicy = null) {
     const supplied = movementOverride && typeof movementOverride === 'object' ? movementOverride : null;
-    const movements = supplied ?? Object.assign(new pf.Movements(bot), { infiniteLiquidDropdownDistance: false });
+    // A drop of any height into water is a normal move. The pathfinder runs it only on a settled
+    // route (success or timeout), so it cannot strand the bot on an unfinished route's guess.
+    const movements = supplied ?? new pf.Movements(bot);
     const editPolicy = navigationPolicy();
     if (!nativeNavigationEditScopeActive() && (editPolicy || operationContext()?.nativeNavigationNoEdits)) {
         const policy = editPolicy ?? { allowDig: false, scaffold: 'forbid', scaffoldBlocks: [] };

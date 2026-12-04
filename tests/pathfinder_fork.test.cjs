@@ -816,6 +816,35 @@ function testDynamicPartialWalksWithoutEditing () {
   bot.pathfinder.setGoal(null)
 }
 
+// A drop deeper than maxDropDown lands only in water and cannot be walked back up.
+// A settled route takes it; pursuit on an unfinished route stops before it, as before an edit.
+function testDeepWaterDropWaitsForASettledRoute () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  for (const dynamic of [true, false]) {
+    const { bot, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    const walk = new Move(1, 64, 0, 0, 1)
+    const shallow = new Move(2, 60, 0, 0, 1)
+    const deep = new Move(3, 50, 0, 0, 1)
+    let computed = 0
+    bot.pathfinder.getPathFromTo = function * () {
+      yield { result: { status: 'partial', path: [walk, shallow, deep], time: 0, visitedNodes: 1 },
+        astarContext: { compute: () => ({ status: computed++ ? 'success' : 'partial', path: [walk, shallow, deep], time: 1, visitedNodes: 2 }) } }
+    }
+    bot.pathfinder.setGoal(new goals.GoalBlock(3, 50, 0), dynamic)
+    tickWithClock(bot, 1)
+    assert.equal(updates.at(-1).status, 'partial')
+    assert.equal(updates.at(-1).withheldNodes, dynamic ? 1 : 3)
+    assert.deepEqual(updates.at(-1).end, dynamic ? { x: 2, z: 0 } : undefined,
+      dynamic ? 'pursuit walks the drop within maxDropDown and stops at the deep one' : 'a static goal waits')
+    tickWithClock(bot, 2)
+    assert.equal(updates.at(-1).status, 'success')
+    assert.equal(updates.at(-1).withheldNodes, 0)
+    assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'the settled route keeps the deep drop')
+    bot.pathfinder.setGoal(null)
+  }
+}
+
 // A timed-out route keeps its edits until the bot walks it: its own dug cells
 // turning into air keep the route. Any other change near it starts a new
 // search, which withholds edits again until that search completes or times out.
@@ -1107,6 +1136,7 @@ async function main () {
   testRouteBrakesWhenItsNextStepCannotRun()
   testPartialRouteWaitsForTheSettledDetour()
   testDynamicPartialWalksWithoutEditing()
+  testDeepWaterDropWaitsForASettledRoute()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()
   await testBudgetOutWithoutProgress()
