@@ -599,15 +599,30 @@ function testBudgetOutUsesBestProgress () {
   bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'timeout')
-  assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'timeout advances through the closest candidate')
-  assert.ok(updates.at(-1).edits > 0, 'timeout can execute its planned edit')
+  assert.deepEqual(updates.at(-1).end, { x: 2, z: 0 }, 'timeout retains walking progress while the detour remains unexplored')
+  assert.equal(updates.at(-1).edits, 0, 'timeout does not dig while walking candidates remain')
   bot.pathfinder.setGoal(null)
+}
+
+function testEnclosedInteractionGoal () {
+  const { goals } = pathfinderFork()
+  const goal = new goals.GoalLookAtBlock(new Vec3(0, 60, 0), {})
+  const cube = { transparent: false, shapes: [[0, 0, 0, 1, 1, 1]] }
+  let block = cube
+  const movements = { bot: { blockAt: () => block } }
+  assert.equal(goal.requiresTerrainEdit(movements, Infinity), true)
+  for (const candidate of [null, { ...cube, transparent: true }, { transparent: false, shapes: [] }]) {
+    block = candidate
+    assert.equal(goal.requiresTerrainEdit(movements, Infinity), false)
+  }
 }
 
 function testGoalRecheckedBeforeNextRouteEdit () {
   const { goals } = pathfinderFork()
   const { bot, digs, generations } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
   bot.pathfinder.thinkTimeout = 25
+  // This test exercises the edit route after walking has been ruled out.
+  bot.pathfinder.movements.waitForFullPath = true
   const goal = new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1)
   let exposed = false
   goal.isEnd = node => exposed && node.x === 2
@@ -993,6 +1008,7 @@ async function main () {
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
   testBudgetOutUsesBestProgress()
+  testEnclosedInteractionGoal()
   testGoalRecheckedBeforeNextRouteEdit()
   testPillarSearchDoesNotExhaustTheGround()
   const { goals } = pathfinderFork()

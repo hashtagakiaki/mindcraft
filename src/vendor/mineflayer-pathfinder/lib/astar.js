@@ -79,7 +79,7 @@ class AStar {
         return this.makeResult('partial', this.bestProgress())
       }
       if (performance.now() - this.startTime > this.timeout) { // total compute time
-        return this.makeResult('timeout', this.bestNode)
+        return this.makeResult('timeout', this.bestProgress())
       }
       const node = this.openHeap.pop()
       if (this.goal.isEnd(node.data)) {

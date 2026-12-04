@@ -484,7 +484,7 @@ function inject (bot) {
   })
 
   // autonomy fork: partial routes stop before their first edit. A timeout
-  // returns the closest route with its edits, and each reached node rechecks the
+  // returns walking progress while walking candidates remain, and each reached node rechecks the
   // goal before the next edit. The installed route keeps its edits through its
   // own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.

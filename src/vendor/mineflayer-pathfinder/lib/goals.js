@@ -202,6 +202,19 @@ class GoalLookAtBlock extends Goal {
     return distanceXZ(dx, dz) + Math.abs(dy < 0 ? dy + 1 : dy)
   }
 
+  requiresTerrainEdit (movements, deadline) {
+    // A target enclosed on all six faces cannot be seen from any walking
+    // position. Unknown, transparent or non-cubic blocks do not prove this.
+    for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+      if (performance.now() >= deadline) return false
+      const block = movements.bot.blockAt(this.pos.offset(x, y, z), false)
+      if (!block || block.transparent !== false || !block.shapes?.some(shape =>
+        shape[0] === 0 && shape[1] === 0 && shape[2] === 0 &&
+        shape[3] === 1 && shape[4] === 1 && shape[5] === 1)) return false
+    }
+    return true
+  }
+
   isEnd (node) {
     // Prefilter from the eyes to the block centre; the raycast below enforces the exact reach.
     // Upstream measured from the feet to a point entityHeight above the block, so a log three
