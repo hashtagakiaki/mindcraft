@@ -2,9 +2,9 @@ const { Vec3 } = require('vec3')
 const { performance } = require('perf_hooks')
 const { getShapeFaceCenters } = require('./shapes')
 
-// A full cube at the feet excludes that goal cell from an unedited route.
+// A full cube at the feet or head excludes that goal cell from an unedited route.
 // Unknown cells and a check that runs out of time leave walking candidates open.
-function allGoalFeetBlocked (goal, movements, rangeSq, deadline) {
+function allGoalCellsBlocked (goal, movements, rangeSq, deadline) {
   const radius = Math.floor(Math.sqrt(rangeSq))
   if (![radius, goal.x, goal.y, goal.z].every(Number.isSafeInteger)) return false
   const position = new Vec3(0, 0, 0)
@@ -14,10 +14,10 @@ function allGoalFeetBlocked (goal, movements, rangeSq, deadline) {
         if (performance.now() >= deadline) return false
         if (dx * dx + dy * dy + dz * dz > rangeSq) continue
         position.set(goal.x + dx, goal.y + dy, goal.z + dz)
-        const block = movements.bot.blockAt(position, false)
-        if (!block?.shapes?.some(shape =>
+        const blocked = [0, 1].some(up => movements.bot.blockAt(position.offset(0, up, 0), false)?.shapes?.some(shape =>
           shape[0] === 0 && shape[1] === 0 && shape[2] === 0 &&
-          shape[3] === 1 && shape[4] === 1 && shape[5] === 1)) return false
+          shape[3] === 1 && shape[4] === 1 && shape[5] === 1))
+        if (!blocked) return false
       }
     }
   }
@@ -70,7 +70,7 @@ class GoalBlock extends Goal {
   }
 
   requiresTerrainEdit (movements, deadline) {
-    return allGoalFeetBlocked(this, movements, 0, deadline)
+    return allGoalCellsBlocked(this, movements, 0, deadline)
   }
 }
 
@@ -99,7 +99,7 @@ class GoalNear extends Goal {
   }
 
   requiresTerrainEdit (movements, deadline) {
-    return allGoalFeetBlocked(this, movements, this.rangeSq, deadline)
+    return allGoalCellsBlocked(this, movements, this.rangeSq, deadline)
   }
 }
 
@@ -204,18 +204,21 @@ class GoalLookAtBlock extends Goal {
 
   requiresTerrainEdit (movements, deadline) {
     // A target enclosed on all six faces cannot be seen from any walking
-    // position. Unknown, transparent or non-cubic blocks do not prove this.
+    // position. The sight check in isEnd stops at any full-cube shape, so
+    // leaves and glass enclose too; unknown or non-cubic blocks do not.
     for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
       if (performance.now() >= deadline) return false
       const block = movements.bot.blockAt(this.pos.offset(x, y, z), false)
-      if (!block || block.transparent !== false || !block.shapes?.some(shape =>
+      if (!block || !block.shapes?.some(shape =>
         shape[0] === 0 && shape[1] === 0 && shape[2] === 0 &&
         shape[3] === 1 && shape[4] === 1 && shape[5] === 1)) return false
     }
     return true
   }
 
-  isEnd (node) {
+  // `route` is the search node whose path leads to `node`; blocks that path
+  // breaks no longer occlude the target.
+  isEnd (node, route = null) {
     // Prefilter from the eyes to the block centre; the raycast below enforces the exact reach.
     // Upstream measured from the feet to a point entityHeight above the block, so a log three
     // blocks overhead looked out of reach and collectBlock searched for a path until timeout.
@@ -234,6 +237,21 @@ class GoalLookAtBlock extends Goal {
       x: Math.sign(Math.abs(dx) > 0.5 ? dx : 0),
       z: Math.sign(Math.abs(dz) > 0.5 ? dz : 0)
     }
+    // autonomy fork: a route that digs through leaves to see a log ends where
+    // the log becomes visible. Without its planned breaks, a search through an
+    // opaque canopy recognized no end and ran out of time (white-bed oak, 2026-12-04).
+    const broken = new Set()
+    for (let cursor = route; cursor; cursor = cursor.parent) {
+      for (const block of cursor.data.toBreak) broken.add(`${block.x},${block.y},${block.z}`)
+    }
+    const matcher = broken.size === 0 ? null : (block, iter) => {
+      if (broken.has(`${block.position.x},${block.position.y},${block.position.z}`)) return false
+      const intersect = iter.intersect(block.shapes, block.position)
+      if (!intersect) return false
+      block.face = intersect.face
+      block.intersect = intersect.pos
+      return true
+    }
     const validFaces = []
     for (const i in visibleFaces) {
       if (!visibleFaces[i]) {
@@ -242,7 +260,7 @@ class GoalLookAtBlock extends Goal {
       }
       const targetPos = new Vec3(this.pos.x, this.pos.y, this.pos.z).offset(0.5 + (i === 'x' ? visibleFaces[i] * 0.5 : 0), 0.5 + (i === 'y' ? visibleFaces[i] * 0.5 : 0), 0.5 + (i === 'z' ? visibleFaces[i] * 0.5 : 0))
       const startPos = new Vec3(node.x + 0.5, node.y + this.entityHeight, node.z + 0.5)
-      const rayPos = this.world.raycast(startPos, targetPos.clone().subtract(startPos).normalize(), this.reach)?.position
+      const rayPos = this.world.raycast(startPos, targetPos.clone().subtract(startPos).normalize(), this.reach, matcher)?.position
       if (rayPos && rayPos.x === this.pos.x && rayPos.y === this.pos.y && rayPos.z === this.pos.z) {
         validFaces.push({
           face: rayPos.face,

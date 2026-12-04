@@ -12,6 +12,9 @@ class PathNode {
     this.parent = parent
     this.requiresDig = requiresDig
     this.requiresEdit = parent?.requiresEdit === true || data.toBreak.length > 0 || data.toPlace.length > 0
+    // autonomy fork: cost per block of the move into this node. Walking costs
+    // one per block; digging and placing add their labor.
+    this.moveRate = parent ? Math.max(1, data.cost / data.distanceTo(parent.data)) : 1
   }
 }
 
@@ -48,6 +51,7 @@ class AStar {
     const startNode = new PathNode(start, 0, goal.heuristic(start))
     this.openHeap.push(startNode)
     this.openDataMap.set(startNode.data.hash, startNode)
+    this.startNode = startNode
     this.bestNode = startNode
     this.bestWalkingNode = startNode
 
@@ -79,10 +83,10 @@ class AStar {
         return this.makeResult('partial', this.bestProgress())
       }
       if (performance.now() - this.startTime > this.timeout) { // total compute time
-        return this.makeResult('timeout', this.bestNode)
+        return this.makeResult('timeout', this.soonestArrival())
       }
       const node = this.openHeap.pop()
-      if (this.goal.isEnd(node.data)) {
+      if (this.goal.isEnd(node.data, node)) {
         return this.makeResult('success', node)
       }
       // not done yet
@@ -120,6 +124,27 @@ class AStar {
     }
     // all the neighbors of every accessible node have been exhausted
     return this.makeResult('noPath', this.bestNode)
+  }
+
+  // autonomy fork: a timed-out search continues from the open node with the
+  // soonest estimated arrival: its cost so far plus the remaining distance at
+  // the rate of the move that reached it. Inside rock that rate is the digging
+  // labor per block, so a bare-handed tunnel loses to a walking frontier.
+  // Closed nodes are excluded: their subtrees are searched, and a walk into
+  // an exhausted pocket would leave only its slow exits. Only nodes closer
+  // than the start count, so successive timed-out routes cannot cycle.
+  soonestArrival () {
+    let best = this.startNode
+    let bestEstimate = Infinity
+    for (const node of this.openDataMap.values()) {
+      if (node.h >= this.startNode.h) continue
+      const estimate = node.g + node.h * node.moveRate
+      if (estimate < bestEstimate || (estimate === bestEstimate && node.h < best.h)) {
+        best = node
+        bestEstimate = estimate
+      }
+    }
+    return best
   }
 
   bestProgress () {

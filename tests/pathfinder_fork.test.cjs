@@ -592,28 +592,80 @@ function testSearchPrefersWalkingDetour () {
   assert.ok(updates.every(update => update.generation === 1))
 }
 
-function testBudgetOutUsesBestProgress () {
+// A timed-out search continues toward the sooner estimated arrival. Bare-handed
+// stone costs 23.5 per block, so the unexplored walking frontier wins over the
+// wall; a wall that digs as fast as walking is dug through.
+function testBudgetOutPrefersTheSoonerArrival () {
   const { goals } = pathfinderFork()
-  const { bot, digs, updates } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
-  bot.pathfinder.thinkTimeout = 25
-  bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
-  tickWithClock(bot, 2)
-  assert.equal(updates.at(-1).status, 'timeout')
-  assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'timeout returns the best progress when the detour remains unexplored')
-  assert.ok(updates.at(-1).edits > 0, 'timeout can include edits after the search budget is exhausted')
-  bot.pathfinder.setGoal(null)
+  for (const digCost of [1, 0]) {
+    const { bot, updates } = searchBot(detourWorld(), new Vec3(1.5, 64, 0.5))
+    bot.pathfinder.movements.digCost = digCost
+    bot.pathfinder.thinkTimeout = 25
+    bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
+    tickWithClock(bot, 2)
+    assert.equal(updates.at(-1).status, 'timeout')
+    if (digCost) {
+      assert.equal(updates.at(-1).edits, 0, 'a slow wall loses to the walking frontier')
+      assert.equal(updates.at(-1).end.x, 2)
+    } else {
+      assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'a fast wall is dug through')
+      assert.ok(updates.at(-1).edits > 0)
+    }
+    bot.pathfinder.setGoal(null)
+  }
 }
 
+// The sight check stops at any full-cube shape, so a log wrapped in leaves is
+// as enclosed as one in stone (white-bed oak, 2026-12-04).
 function testEnclosedInteractionGoal () {
   const { goals } = pathfinderFork()
   const goal = new goals.GoalLookAtBlock(new Vec3(0, 60, 0), {})
   const cube = { transparent: false, shapes: [[0, 0, 0, 1, 1, 1]] }
   let block = cube
   const movements = { bot: { blockAt: () => block } }
-  assert.equal(goal.requiresTerrainEdit(movements, Infinity), true)
-  for (const candidate of [null, { ...cube, transparent: true }, { transparent: false, shapes: [] }]) {
+  for (const candidate of [cube, { ...cube, transparent: true }]) {
+    block = candidate
+    assert.equal(goal.requiresTerrainEdit(movements, Infinity), true)
+  }
+  for (const candidate of [null, { transparent: false, shapes: [] }]) {
     block = candidate
     assert.equal(goal.requiresTerrainEdit(movements, Infinity), false)
+  }
+}
+
+// A route that breaks the leaves around a log sees it from where it stands.
+function testLookAtBlockSeesThroughPlannedBreaks () {
+  const { goals } = pathfinderFork()
+  const target = new Vec3(0, 64, 0)
+  const leaves = new Set(['1,64,0', '1,65,0'])
+  const world = { raycast: (from, direction, range, matcher) => {
+    for (let t = 0; t <= range; t += 0.01) {
+      const position = from.plus(direction.scaled(t)).floored()
+      const key = `${position.x},${position.y},${position.z}`
+      if (!position.equals(target) && !leaves.has(key)) continue
+      const block = { position, shapes: [[0, 0, 0, 1, 1, 1]] }
+      const iter = { intersect: () => ({ face: 1, pos: position }) }
+      if (!matcher) return block
+      if (matcher(block, iter)) return block
+    }
+    return null
+  } }
+  const goal = new goals.GoalLookAtBlock(target, world)
+  const stand = new Vec3(1, 64, 0)
+  const route = { data: { toBreak: [] }, parent: { data: { toBreak: [new Vec3(1, 64, 0), new Vec3(1, 65, 0)] }, parent: null } }
+  assert.equal(goal.isEnd(stand), false, 'the current leaves hide the log')
+  assert.equal(goal.isEnd(stand, route), true, 'the route clears its own line of sight')
+  leaves.add('0,65,0')
+  assert.equal(goal.isEnd(stand, route), false, 'leaves the route keeps still hide the log')
+}
+
+// A cell whose head is a full cube cannot be stood in without editing.
+function testHeadBlockedGoalCellNeedsEditing () {
+  const { goals } = pathfinderFork()
+  const cube = { shapes: [[0, 0, 0, 1, 1, 1]] }
+  for (const [head, expected] of [[cube, true], [{ shapes: [] }, false]]) {
+    const movements = { bot: { blockAt: position => position.y === 65 ? head : { shapes: [] } } }
+    assert.equal(new goals.GoalBlock(0, 64, 0).requiresTerrainEdit(movements, Infinity), expected)
   }
 }
 
@@ -831,13 +883,15 @@ async function testBudgetOutAfterWalking () {
   moving.catch(() => {})
   tickWithClock(bot, 3)
   assert.equal(updates.at(-1).status, 'timeout')
-  assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 }, 'the settled timeout executes walking progress')
-  bot.entity.position.x = 1.5
+  const end = updates.at(-1).end
+  assert.equal(end.x, 1, 'the settled timeout executes walking progress')
+  assert.equal(updates.at(-1).edits, 0)
+  bot.entity.position = new Vec3(end.x + 0.5, 64, end.z + 0.5)
   tickWithClock(bot, 1)
   bot.pathfinder.thinkTimeout = 5000
   bot.pathfinder.tickTimeout = 40
   bot.pathfinder.movements.exclusionAreasStep.pop()
-  tickWithClock(bot, 4, tick => { bot.entity.position.x = 2.5 + tick })
+  tickWithClock(bot, 4, tick => { bot.entity.position = new Vec3(2.5 + tick, 64, 0.5) })
   assert.equal(bot.pathfinder.goal, null, 'the restarted search reached the original goal')
   await moving
   assert.deepEqual(generations.filter(event => event.event === 'started').map(({ generation, reason }) => [generation, reason]),
@@ -1041,8 +1095,10 @@ async function main () {
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
-  testBudgetOutUsesBestProgress()
+  testBudgetOutPrefersTheSoonerArrival()
   testEnclosedInteractionGoal()
+  testLookAtBlockSeesThroughPlannedBreaks()
+  testHeadBlockedGoalCellNeedsEditing()
   testGoalRecheckedBeforeNextRouteEdit()
   testPillarSearchDoesNotExhaustTheGround()
   const { goals } = pathfinderFork()
