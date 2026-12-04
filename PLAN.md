@@ -443,3 +443,24 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
   - `qa-cooked-descent` 3/3・17.1秒・2（3/3・16.4・2）、`qa-cooked-oneway` 3/3・37.3・2（3/3・37.4・2）、`qa-whitebed-oak` 3/3・5.4・3（3/3・5.3・3）。`qa-cooked-ascent`・`qa-cooked-spruce`・`qa-night-cave` は今までどおり未到着（経路掘削 20〜21・20・20〜22）。
   - 到着の減少、平均時間の+20%超、掘削の基準最大超のいずれもない。時間の増加は最大で柱の+4%、descent の+4%。
 - 必須offline suite、関連fixture（reach_position・pathfinder_fork・surface_navigation・recovery_replanning・enemy_retreat・block_interaction）、`git diff --check` は成功。suite はベンチと並行した高負荷時に `generation_cancellation` が500msの要求timeoutで1回失敗したが、単独3回と負荷が下がった後のsuite再実行では成功した。
+
+### 最終判定（2026-12-05）
+
+- qa（LLM bot、各群6 run、同じseed）。値は成功数・1 runあたりの経路掘削・死亡数。
+
+  | 群 | `21c2706` | `457bda0` | `1acc13d` |
+  |---|---|---|---|
+  | cooked | 4・45.3・1 | 4・20.7・1 | 1・37.3・13 |
+  | night | 3・43.0・3 | 4・12.8・16 | 4・41.2・12 |
+  | whitebed | 5・7.3・0 | 5・17.2・0 | 3・27.2・0 |
+
+  - regression 17 case は 3 版とも 17/17。
+  - `1acc13d` の reflex_conflict は、cooked が 2→2、night が 1→0、whitebed が 1→0。
+  - 溺死は 0。
+- 段階3の完了条件のうち、経路掘削は cooked と night で `21c2706` を下回った。whitebed は上回った。
+  - 増えた分は、`457bda0` の2 run と `1acc13d` の `abfc81bb` の掘削。いずれも LLM が地下・山中の座標を指定した移動によるもので、上の調査で切り分けた。
+  - 移動層の原因として見つかった探索の往復は `7a81cd0` で直した。
+- 移動ベンチでは次の2点を満たした。
+  - 歩ける遠回りがある石壁は掘らない。
+  - 全18場面で `21c2706` からの回帰がない。
+- `7a81cd0` 以降の qa は、Codex の利用枠が切れたため流していない。この版の qa の成績は未確認のまま `autonomy` へ取り込む。
