@@ -599,8 +599,8 @@ function testBudgetOutUsesBestProgress () {
   bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
   tickWithClock(bot, 2)
   assert.equal(updates.at(-1).status, 'timeout')
-  assert.deepEqual(updates.at(-1).end, { x: 2, z: 0 }, 'timeout retains walking progress while the detour remains unexplored')
-  assert.equal(updates.at(-1).edits, 0, 'timeout does not dig while walking candidates remain')
+  assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'timeout returns the best progress when the detour remains unexplored')
+  assert.ok(updates.at(-1).edits > 0, 'timeout can include edits after the search budget is exhausted')
   bot.pathfinder.setGoal(null)
 }
 

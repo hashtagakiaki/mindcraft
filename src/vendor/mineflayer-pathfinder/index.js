@@ -484,7 +484,7 @@ function inject (bot) {
   })
 
   // autonomy fork: static goals hold partial routes until the search settles. A timeout
-  // returns walking progress while walking candidates remain, and each reached node rechecks the
+  // returns the best progress including edits, and each reached node rechecks the
   // goal before the next edit. The installed route keeps its edits through its
   // own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
