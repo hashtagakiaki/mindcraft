@@ -483,7 +483,7 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: hold partial routes until the search settles. A timeout
+  // autonomy fork: static goals hold partial routes until the search settles. A timeout
   // returns walking progress while walking candidates remain, and each reached node rechecks the
   // goal before the next edit. The installed route keeps its edits through its
   // own digs (see blockUpdate).
@@ -492,10 +492,16 @@ function inject (bot) {
     const generation = search.generation
     result.generation = generation
     if (result.status === 'partial') {
-      // An unfinished path may lead into a one-way drop that is absent from
-      // the final route. Wait for the result before committing to any step.
-      result.withheldNodes = result.path.length
-      result.path.length = 0
+      // A static goal can wait for a settled route: a provisional walk may
+      // enter a one-way dead end. Dynamic pursuit must keep up with a moving
+      // goal, so it may walk the prefix but never executes unfinished edits.
+      const firstEdit = dynamicGoal
+        ? result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
+        : 0
+      if (firstEdit >= 0) {
+        result.withheldNodes = result.path.length - firstEdit
+        result.path.length = firstEdit
+      }
     }
     if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []
     if (result.status === 'timeout' && !stateMovements.waitForFullPath) {

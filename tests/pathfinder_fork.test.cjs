@@ -743,6 +743,27 @@ function testPartialRouteWaitsForTheSettledDetour () {
   bot.pathfinder.setGoal(null)
 }
 
+// A moving goal may change before the search settles. Keep pursuit responsive,
+// while withholding the first edit and everything after it.
+function testDynamicPartialWalksWithoutEditing () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  const { bot, digs, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+  const walk = new Move(1, 64, 0, 0, 1)
+  const edit = new Move(2, 64, 0, 0, 1, [new Vec3(2, 64, 0)])
+  bot.pathfinder.getPathFromTo = function * () {
+    yield { result: { status: 'partial', path: [walk, edit], time: 0, visitedNodes: 1 },
+      astarContext: { compute: () => ({ status: 'partial', path: [walk, edit], time: 1, visitedNodes: 2 }) } }
+  }
+  bot.pathfinder.setGoal(new goals.GoalBlock(3, 64, 0), true)
+  tickWithClock(bot, 1)
+  assert.equal(bot.pathfinder.isMoving(), true)
+  assert.equal(updates.at(-1).withheldNodes, 1)
+  assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 })
+  assert.deepEqual(digs, [])
+  bot.pathfinder.setGoal(null)
+}
+
 // A timed-out route keeps its edits until the bot walks it: its own dug cells
 // turning into air keep the route. Any other change near it starts a new
 // search, which withholds edits again until that search completes or times out.
@@ -1029,6 +1050,7 @@ async function main () {
   await testBudgetOutCanEnterASolidGoalRegion(new goals.GoalFollow({ position: new Vec3(0.5, 60.5, 0.5) }, 1))
   testRouteBrakesWhenItsNextStepCannotRun()
   testPartialRouteWaitsForTheSettledDetour()
+  testDynamicPartialWalksWithoutEditing()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()
   await testBudgetOutWithoutProgress()
