@@ -490,7 +490,8 @@ function inject (bot) {
   // autonomy fork: static goals hold partial routes until the search settles or
   // switches to an extended search. A timeout
   // returns the route to the open node with the soonest estimated arrival, edits
-  // included (see AStar.soonestArrival), and each reached node rechecks the
+  // included (see AStar.soonestArrival), runs its edits only where its walking
+  // prefix gets no closer, and each reached node rechecks the
   // goal before the next edit. The installed route keeps its edits through its
   // own digs (see blockUpdate).
   // Hazard recovery requires a complete route to safe footing or air.
@@ -531,6 +532,20 @@ function inject (bot) {
     }
     if (result.status !== 'success' && stateMovements.waitForFullPath) result.path = []
     if (result.status === 'timeout' && !stateMovements.waitForFullPath) {
+      // An unsettled route edits only where walking stops getting closer. Its
+      // edit-free prefix runs first when it ends closer to the goal than the
+      // search start; the next generation then searches from there, nearer the
+      // edit, and may find a walk around it. Without this a timed-out route
+      // walked to the edge of the explored ground and dug down there, then
+      // tunneled from below (white-bed ae74df42: 39 digs toward a target
+      // across water, where the search from the edge finds no route).
+      const firstEdit = result.path.findIndex(node => node.toBreak.length > 0 || node.toPlace.length > 0)
+      const startDistance = search.context.startNode?.h
+      if (firstEdit > 0 && startDistance !== undefined &&
+          stateGoal.heuristic(result.path[firstEdit - 1].floored()) < startDistance) {
+        result.withheldNodes = result.path.length - firstEdit
+        result.path.length = firstEdit
+      }
       // A swim node can be within arrival tolerance at the search start:
       // bobbing across a block boundary is not progress to restart on.
       const end = result.path[0]

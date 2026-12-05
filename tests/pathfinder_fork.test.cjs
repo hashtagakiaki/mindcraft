@@ -1172,6 +1172,38 @@ function testCostCappedExhaustion () {
   assert.equal(search(new goals.GoalBlock(6, 64, 0), -1).costCapped, false)
 }
 
+// A timed-out route walks only its edit-free prefix when that prefix ends
+// closer to the goal than the search start; the next generation searches from
+// there before any edit. A prefix that gets no closer keeps the whole route.
+function testBudgetOutWalksBeforeItsFirstEdit () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  for (const closer of [true, false]) {
+    const { bot, digs, updates, generations } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    const walk = closer ? new Move(1, 64, 0, 0, 1) : new Move(0, 64, -1, 0, 1)
+    const edit = new Move(closer ? 2 : 1, 64, closer ? 0 : -1, 0, 1, [new Vec3(closer ? 2 : 1, 64, closer ? 0 : -1)])
+    const context = { preferNoDig: false, startNode: { h: 3 }, openHeap: { peek: () => ({ requiresDig: false }) } }
+    let searches = 0
+    bot.pathfinder.getPathFromTo = function * () {
+      searches++
+      yield { result: { status: 'timeout', path: [walk, edit], time: 10, visitedNodes: 1 }, astarContext: context }
+    }
+    bot.pathfinder.setGoal(new goals.GoalBlock(3, 64, 0))
+    tickWithClock(bot, 1)
+    assert.equal(updates.at(-1).status, 'timeout')
+    assert.equal(updates.at(-1).withheldNodes, closer ? 1 : 0)
+    assert.equal(updates.at(-1).edits, closer ? 0 : 1)
+    if (closer) {
+      bot.entity.position = new Vec3(1.5, 64, 0.5)
+      tickWithClock(bot, 2)
+      assert.deepEqual(digs, [], 'nothing was dug before searching again')
+      assert.equal(searches, 2, 'the walked prefix started the next generation')
+      assert.deepEqual(generations.filter(event => event.event === 'discarded').map(event => event.reason), ['timeout_path_complete'])
+    }
+    bot.pathfinder.setGoal(null)
+  }
+}
+
 async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
@@ -1193,6 +1225,7 @@ async function main () {
   testPartialRouteWaitsForTheSettledDetour()
   testDynamicPartialWalksWithoutEditing()
   testExtendedSearchMovesAndYieldsToThreats()
+  testBudgetOutWalksBeforeItsFirstEdit()
   testDeepWaterDropWaitsForASettledRoute()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()

@@ -947,6 +947,22 @@ async function main() {
       assert.equal(obstructed.code, 'target_obstructed', JSON.stringify(obstructed))
       assert.equal(obstructed.diagnostics.phase, 'target')
       assert.equal(obstructed.diagnostics.lastSearch.targetBlocker.code, 'target_obstructed')
+      // Digging is allowed, but the route may not break sand: the target cell cannot be entered, so
+      // the call ends before any search instead of tunneling toward it.
+      const sandTarget = makeBot({ solidBlocks: [{ x: 4, y: 64, z: 0, name: 'sand' }, { x: 4, y: 65, z: 0, name: 'sand' }] })
+      const sandSearches = []
+      const sandGetPath = sandTarget.pathfinder.getPathFromTo
+      sandTarget.pathfinder.getPathFromTo = function (...args) { sandSearches.push(args); return sandGetPath.apply(this, args) }
+      const sand = await skills.reachPosition(sandTarget, { position: { x: 4.5, y: 64, z: 0.5 }, arrivalMode: 'block', allowDig: true })
+      assert.equal(sand.code, 'target_obstructed', JSON.stringify(sand))
+      assert.equal(sand.status, 'blocked')
+      assert.deepEqual(sand.diagnostics.lastSearch.targetBlocker, { code: 'target_obstructed', feet: 'sand', head: 'sand' })
+      assert.equal(sandSearches.length, 0, 'no route search ran toward the sealed cell')
+      assert.deepEqual(sandTarget.testState.edits, [])
+      assert.doesNotMatch(sand.reason, /No scaffold blocks/)
+      const stoneTarget = makeBot({ solidBlocks: [{ x: 4, y: 64, z: 0 }] })
+      const stone = await skills.reachPosition(stoneTarget, { position: { x: 4.5, y: 64, z: 0.5 }, arrivalMode: 'block', allowDig: true })
+      assert.equal(stone.status, 'reached', `a breakable target block is still dug into: ${JSON.stringify(stone)}`)
       const rangeLimited = await skills.reachPosition(makeBot(), {
         position: { x: 600, y: 64, z: 0.5 }, allowScaffold: false,
       })

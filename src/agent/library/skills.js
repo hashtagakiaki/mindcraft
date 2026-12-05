@@ -3333,6 +3333,14 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                 if (positionRoute.arrived()) return true;
                 if (segment >= REACH_POSITION_MAX_SEGMENTS) throw navigationFailure('search_limit', 'Navigation exceeded its route-segment budget.');
                 bot.pathfinder.setMovements(movements);
+                // A block target in a cell the route may not open has no route: without this, a search that
+                // includes digs from the start tunneled until the budget toward feet inside protected sand
+                // (mindcraft-qa night ec65a464, 2026-12-05: 37 digs in 180 s).
+                const targetBlocker = positionRoute.blockTarget && reachPositionTargetBlocker(bot, positionRoute.target, movements);
+                if (targetBlocker?.code === 'target_obstructed') {
+                    throw navigationFailure('target_obstructed', `The target block's feet or head (${targetBlocker.feet}/${targetBlocker.head}) is solid and this route may not break it.`,
+                        { phase: 'target', segment, targetBlocker });
+                }
                 const path = reachPositionPath(bot, movements, goal, { searchRadius: pathSearchCostCap(movements, REACH_POSITION_SEARCH_RADIUS) });
                 // Use walking checkpoints to load more terrain. The executing search owns route edits.
                 const firstEdit = path.path?.findIndex(node => node.toBreak?.length || node.toPlace?.length) ?? -1;
@@ -3353,7 +3361,7 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                         active();
                         if (loaded) continue;
                     }
-                    const targetBlocker = positionRoute.interaction ? null : reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig);
+                    const targetBlocker = positionRoute.interaction ? null : reachPositionTargetBlocker(bot, positionRoute.target, movements);
                     const unconfirmedBlocks = hasUnconfirmedNavigationCell(bot, unconfirmed);
                     if (!budgetOut || targetBlocker || unconfirmedBlocks) {
                         // An exhausted search proves no route only when no cost cap cut it short.
@@ -3363,7 +3371,7 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                             { ...search, phase: targetBlocker ? 'target' : 'search', targetBlocker });
                     }
                 } else if (path.status === 'noPath' || budgetOut && !positionRoute.interaction
-                    && reachPositionTargetBlocker(bot, positionRoute.target, movements.canDig)?.code === 'target_unloaded') {
+                    && reachPositionTargetBlocker(bot, positionRoute.target, movements)?.code === 'target_unloaded') {
                     // The loaded terrain holds no route, or no search completes before the target's terrain
                     // loads: walk toward the closest node, where more may load.
                     const node = typeof end.hash === 'string' ? end.hash.split(',').map(Number) : [];
@@ -3416,7 +3424,7 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
             const inInventory = bot.inventory.items().filter(item => allowed.includes(item.name))
                 .reduce((total, item) => total + item.count, 0);
             error.navigation.scaffold = { allowed, inInventory };
-            if (allowed.length > 0 && inInventory === 0) {
+            if (allowed.length > 0 && inInventory === 0 && error.navigation.code !== 'target_obstructed') {
                 error.message += `\nNo scaffold blocks (${allowed.join('/')}) are in inventory, so the search could not pillar or bridge; collect some first, for example with collectBlock({blockType:"dirt"}).`;
             }
         }
@@ -3898,13 +3906,16 @@ function reachPositionSearchSummary(value) {
     };
 }
 
-function reachPositionTargetBlocker(bot, target, allowDig) {
+// A full cube at the target's feet or head that the route may not break (no digging, a protected
+// block such as sand, a block under a falling block or beside liquid) keeps the bot out of that cell.
+function reachPositionTargetBlocker(bot, target, movements) {
     const feetPosition = new Vec3(Math.floor(target.x), Math.floor(target.y), Math.floor(target.z));
     const feet = bot.blockAt(feetPosition);
     const headOffset = Math.max(1, Math.ceil((Number.isFinite(bot.entity.height) ? bot.entity.height : 1.8) - 0.01) - 1);
     const head = bot.blockAt(feetPosition.offset(0, headOffset, 0));
     if (!feet || !head) return { code: 'target_unloaded', feet: feet?.name ?? null, head: head?.name ?? null };
-    if (!allowDig && [feet, head].some(reachPositionFullCollisionBlock)) {
+    if ([feet, head].some(block => reachPositionFullCollisionBlock(block)
+        && !movements.safeToBreak(movements.getBlock(block.position, 0, 0, 0)))) {
         return { code: 'target_obstructed', feet: feet.name, head: head.name };
     }
     return null;
@@ -4553,7 +4564,7 @@ export async function reachPosition(bot, options = {}) {
         let code = 'arrived';
         let reason = 'Reached the requested position.';
         try {
-            await navigate(bot, goal, { positionRoute: { target, arrived, policy, onSearch: search => { lastSearch = search; } } });
+            await navigate(bot, goal, { positionRoute: { target, blockTarget: arrivalMode === 'block', arrived, policy, onSearch: search => { lastSearch = search; } } });
             if (arrivalMode === 'block') {
                 observation = await settleReachPositionArrival(bot, target, active, 1200,
                     { waitForSafeStart: start.distanceTo(bot.entity.position) > 0.01 });
