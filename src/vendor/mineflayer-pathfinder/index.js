@@ -1,8 +1,8 @@
 const { performance } = require('perf_hooks')
 
-// autonomy fork: a timed-out route that would dig while walking candidates are
-// still unexpanded keeps searching, up to this many thinkTimeout budgets.
-const DIG_DEFERRAL_BUDGETS = 6
+// autonomy fork: the search budget, in thinkTimeouts, that a walking-first
+// search gets after it switches to cost order with digs (installSearchResult).
+const DIG_SEARCH_BUDGETS = 5
 const AStar = require('./lib/astar')
 const Move = require('./lib/move')
 const Movements = require('./lib/movements')
@@ -495,16 +495,17 @@ function inject (bot) {
   function installSearchResult (result) {
     const generation = search.generation
     result.generation = generation
-    // Walking-first expansion leaves digs next to the start unexpanded at a low
-    // cost, while the walking frontier has moved on, so a timeout would pick a
-    // short dig before the walking search has settled. Keep searching while that
-    // holds; a route that only exists through rock is dug once walking is
-    // exhausted or the extra budget is spent.
+    // Walking-first expansion leaves digs next to the start unexpanded at a
+    // low cost while the walking frontier grows, so a timeout with walking
+    // left picks a short dig, and every restart repeats it, one block at a time.
+    // The longer walking runs, the surer the dig wins: no time limit settles it.
+    // Instead the same search switches to cost order with digs and continues
+    // for a route whose edits are settled, or for its next timeout.
     const context = search.context
     if (result.status === 'timeout' && context.preferNoDig && context.openHeap.peek()?.requiresDig === false &&
-        context.timeout < bot.pathfinder.thinkTimeout * DIG_DEFERRAL_BUDGETS &&
         result.path.some(node => node.toBreak.length > 0)) {
-      context.timeout += bot.pathfinder.thinkTimeout
+      context.includeDigs()
+      context.timeout += bot.pathfinder.thinkTimeout * DIG_SEARCH_BUDGETS
       result.status = 'partial'
     }
     if (result.status === 'partial') {

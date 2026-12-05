@@ -147,6 +147,18 @@ class AStar {
     return best
   }
 
+  // autonomy fork: stop deferring digs. The open set then competes on cost
+  // alone, digs included, and the search continues from what it has expanded.
+  includeDigs () {
+    this.preferNoDig = false
+    const open = this.openHeap.heap.slice(1)
+    this.openHeap = new Heap((a, b) => a.f - b.f)
+    for (const node of open) {
+      node.requiresDig = false
+      this.openHeap.push(node)
+    }
+  }
+
   bestProgress () {
     // Partial results report walking progress while a route without
     // digging is still possible. A complete route can use scaffolding.

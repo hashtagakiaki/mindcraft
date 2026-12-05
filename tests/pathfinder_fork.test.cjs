@@ -594,9 +594,9 @@ function testSearchPrefersWalkingDetour () {
 
 // A timed-out search continues toward the sooner estimated arrival. Bare-handed
 // stone costs 23.5 per block, so the unexplored walking frontier wins over the
-// wall. A wall that digs as fast as walking is the sooner arrival, but the
-// search first spends up to six budgets on the unexpanded walking candidates in
-// the same generation, then digs through.
+// wall. A wall that digs as fast as walking is the sooner arrival: the search
+// then switches to cost order with digs and settles the route through it in
+// the same generation instead of committing to the unsettled dig.
 function testBudgetOutPrefersTheSoonerArrival () {
   const { goals } = pathfinderFork()
   for (const digCost of [1, 0]) {
@@ -604,19 +604,16 @@ function testBudgetOutPrefersTheSoonerArrival () {
     bot.pathfinder.movements.digCost = digCost
     bot.pathfinder.thinkTimeout = 25
     bot.pathfinder.setGoal(new goals.GoalFollow({ position: new Vec3(6.5, 64, 0.5) }, 1))
+    tickWithClock(bot, 4, () => updates.at(-1)?.status === 'partial')
     if (digCost) {
-      tickWithClock(bot, 2)
-      assert.equal(updates.at(-1).status, 'timeout', 'a walking route keeps the original budget')
+      assert.equal(updates.at(-1).status, 'timeout')
       assert.equal(updates.at(-1).edits, 0, 'a slow wall loses to the walking frontier')
       assert.equal(updates.at(-1).end.x, 2)
     } else {
-      tickWithClock(bot, 3)
-      assert.equal(updates.at(-1).status, 'partial', 'the digging route waits for more walking search')
-      assert.equal(updates.at(-1).edits, 0)
-      tickWithClock(bot, 8, () => updates.at(-1)?.status === 'partial')
-      assert.equal(updates.at(-1).status, 'timeout')
-      assert.equal(generations.filter(event => event.event === 'started').length, 1, 'the extra budget continues the same search')
-      assert.deepEqual(updates.at(-1).end, { x: 3, z: 0 }, 'a fast wall is dug through')
+      assert.equal(updates.at(-1).status, 'success')
+      assert.ok(!updates.some(update => update.status === 'timeout'), 'the timed-out dig was not committed')
+      assert.equal(generations.filter(event => event.event === 'started').length, 1, 'the same search continued')
+      assert.ok(updates.at(-1).end.x > 3, 'the settled route goes through the wall')
       assert.ok(updates.at(-1).edits > 0)
     }
     bot.pathfinder.setGoal(null)
