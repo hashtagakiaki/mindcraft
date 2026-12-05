@@ -1,5 +1,8 @@
 const { performance } = require('perf_hooks')
 
+// autonomy fork: a timed-out route that would dig while walking candidates are
+// still unexpanded keeps searching, up to this many thinkTimeout budgets.
+const DIG_DEFERRAL_BUDGETS = 6
 const AStar = require('./lib/astar')
 const Move = require('./lib/move')
 const Movements = require('./lib/movements')
@@ -492,6 +495,18 @@ function inject (bot) {
   function installSearchResult (result) {
     const generation = search.generation
     result.generation = generation
+    // Walking-first expansion leaves digs next to the start unexpanded at a low
+    // cost, while the walking frontier has moved on, so a timeout would pick a
+    // short dig before the walking search has settled. Keep searching while that
+    // holds; a route that only exists through rock is dug once walking is
+    // exhausted or the extra budget is spent.
+    const context = search.context
+    if (result.status === 'timeout' && context.preferNoDig && context.openHeap.peek()?.requiresDig === false &&
+        context.timeout < bot.pathfinder.thinkTimeout * DIG_DEFERRAL_BUDGETS &&
+        result.path.some(node => node.toBreak.length > 0)) {
+      context.timeout += bot.pathfinder.thinkTimeout
+      result.status = 'partial'
+    }
     if (result.status === 'partial') {
       // A static goal can wait for a settled route: a provisional walk may
       // enter a one-way dead end. Dynamic pursuit must keep up with a moving
