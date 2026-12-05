@@ -1086,6 +1086,17 @@ async function testScaffoldDigClearsItsTarget () {
   }
 }
 
+function testWaterScaffoldMatchesRoutePolicy () {
+  const Move = pathfinderFork('./lib/move')
+  const { bot } = searchBot(new Map([['1,63,0', 'water']]), new Vec3(0.5, 64, 0.5), { dirt: 1 })
+  const movements = bot.pathfinder.movements
+  const start = new Move(0, 64, 0, 1, 0)
+  const waterEdit = next => next.toPlace.some(edit => !edit.useOne && edit.x + edit.dx === 1 && edit.y + edit.dy === 63 && edit.z + edit.dz === 0)
+  assert.equal(movements.getNeighbors(start).some(waterEdit), false, 'normal route does not plan a forbidden scaffold into water')
+  movements.allowWaterScaffold = true
+  assert.equal(movements.getNeighbors(start).some(waterEdit), true, 'water scaffold remains available when explicitly allowed')
+}
+
 function testPowderSnowPassageNeedsDigging () {
   const { goals } = pathfinderFork()
   const target = new Vec3(1, 64, 0)
@@ -1145,6 +1156,7 @@ async function main () {
   testStaleResultsAreDiscarded()
   testGenerationsEndOnChangeAndUnconfirmedScaffold()
   await testScaffoldDigClearsItsTarget()
+  testWaterScaffoldMatchesRoutePolicy()
   testPowderSnowPassageNeedsDigging()
   testCostCappedExhaustion()
   await testLongSearchCountsTrimmedNodes()

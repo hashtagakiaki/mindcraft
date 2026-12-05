@@ -1416,7 +1416,7 @@ async function main() {
       const deepWater = makeBot({ corridor: true, hazards: [
         { x: 2, y: 64, z: 0, name: 'water' }, { x: 2, y: 63, z: 0, name: 'water' },
       ] })
-      const deepWaterBlocked = await reachPosition(deepWater, { position: { x: 6.5, y: 64, z: 0.5 }, safeWater: true })
+      const deepWaterBlocked = await reachPosition(deepWater, { position: { x: 6.5, y: 64, z: 0.5 }, safeWater: true, allowScaffold: false, allowDig: false })
       assert.notEqual(deepWaterBlocked.status, 'reached', JSON.stringify(deepWaterBlocked))
 
       const wideWaterHazard = makeBot({ floorY: 63, startY: 64, corridor: true, scaffoldInventory: {},

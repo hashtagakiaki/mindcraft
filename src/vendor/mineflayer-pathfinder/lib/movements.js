@@ -821,6 +821,12 @@ class Movements {
       const fromSubmerged = headSubmerged(node)
       filtered = neighbors.filter(next => !headSubmerged(next) || (fromSubmerged && next.y > node.y))
     }
+    // The navigation policy rejects scaffolds in water unless this route explicitly
+    // permits them. Exclude those edits before search selects an unusable route.
+    if (!this.allowWaterScaffold) {
+      filtered = filtered.filter(next => !(next.toPlace || []).some(edit => !edit.useOne &&
+        isWaterFilled(this.getBlock({ x: edit.x + edit.dx, y: edit.y + edit.dy, z: edit.z + edit.dz }, 0, 0, 0))))
+    }
     const unresolvedAt = this.bot.pathfinder?.navigationUnconfirmedAt
     if (typeof unresolvedAt !== 'function') return filtered
     return filtered.filter(next => !(next.toPlace || []).some(edit =>
