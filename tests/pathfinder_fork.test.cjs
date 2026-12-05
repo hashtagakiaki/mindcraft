@@ -821,6 +821,46 @@ function testDynamicPartialWalksWithoutEditing () {
   bot.pathfinder.setGoal(null)
 }
 
+function testExtendedSearchMovesAndYieldsToThreats () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  for (const mode of ['ordinary', 'dynamic', 'retreat', 'threat', 'threat-arrives']) {
+    const { bot, digs, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    let urgent = mode === 'threat'
+    let switched = false
+    bot.pathfinder.movements.navigationUrgent = () => urgent
+    const walk = new Move(1, 64, 0, 0, 1)
+    const edit = new Move(2, 64, 0, 0, 1, [new Vec3(2, 64, 0)])
+    const context = {
+      preferNoDig: true, timeout: 10,
+      openHeap: { peek: () => ({ requiresDig: false }) },
+      includeDigs () { this.preferNoDig = false; switched = true },
+      compute () { return { status: this.timeout === 0 ? 'timeout' : 'partial', path: [walk, edit], time: 11, visitedNodes: 2 } }
+    }
+    bot.pathfinder.getPathFromTo = function * () {
+      yield { result: { status: 'timeout', path: [walk, edit], time: 10, visitedNodes: 1 }, astarContext: context }
+    }
+    const goal = mode === 'retreat' ? new goals.GoalInvert(new goals.GoalNear(0, 64, 0, 5)) : new goals.GoalBlock(3, 64, 0)
+    bot.pathfinder.setGoal(goal, mode === 'dynamic')
+    tickWithClock(bot, 1)
+    if (mode === 'ordinary' || mode === 'threat-arrives') {
+      assert.equal(switched, true)
+      assert.equal(updates.at(-1).status, 'partial')
+      assert.deepEqual(updates.at(-1).end, { x: 1, z: 0 })
+      assert.deepEqual(digs, [])
+      if (mode === 'threat-arrives') {
+        urgent = true
+        tickWithClock(bot, 1)
+        assert.equal(updates.at(-1).status, 'timeout')
+      }
+    } else {
+      assert.equal(switched, false, `${mode} must not extend a timed-out search`)
+      assert.equal(updates.at(-1).status, 'timeout')
+    }
+    bot.pathfinder.setGoal(null)
+  }
+}
+
 // A drop deeper than maxDropDown lands only in water and cannot be walked back up.
 // A settled route takes it; pursuit on an unfinished route stops before it, as before an edit.
 function testDeepWaterDropWaitsForASettledRoute () {
@@ -1152,6 +1192,7 @@ async function main () {
   testRouteBrakesWhenItsNextStepCannotRun()
   testPartialRouteWaitsForTheSettledDetour()
   testDynamicPartialWalksWithoutEditing()
+  testExtendedSearchMovesAndYieldsToThreats()
   testDeepWaterDropWaitsForASettledRoute()
   await testBudgetOutExecutesEdits()
   await testBudgetOutAfterWalking()

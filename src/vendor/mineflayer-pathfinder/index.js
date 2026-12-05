@@ -17,6 +17,7 @@ const { recenterTarget } = require('./lib/recenter')
 const { holdClimbableDrift } = require('./lib/climbable')
 const nbt = require('prismarine-nbt')
 const interactableBlocks = require('./lib/interactable.json')
+const { GoalInvert } = require('./lib/goals')
 
 function inject (bot) {
   const lavaType = bot.registry.blocksByName.lava.id
@@ -486,7 +487,8 @@ function inject (bot) {
     }
   })
 
-  // autonomy fork: static goals hold partial routes until the search settles. A timeout
+  // autonomy fork: static goals hold partial routes until the search settles or
+  // switches to an extended search. A timeout
   // returns the route to the open node with the soonest estimated arrival, edits
   // included (see AStar.soonestArrival), and each reached node rechecks the
   // goal before the next edit. The installed route keeps its edits through its
@@ -502,20 +504,20 @@ function inject (bot) {
     // Instead the same search switches to cost order with digs and continues
     // for a route whose edits are settled, or for its next timeout.
     const context = search.context
-    if (result.status === 'timeout' && context.preferNoDig && context.openHeap.peek()?.requiresDig === false &&
+    if (result.status === 'timeout' && !dynamicGoal && !(stateGoal instanceof GoalInvert) &&
+        !stateMovements.navigationUrgent?.() && context.preferNoDig && context.openHeap.peek()?.requiresDig === false &&
         result.path.some(node => node.toBreak.length > 0)) {
       context.includeDigs()
       context.timeout += bot.pathfinder.thinkTimeout * DIG_SEARCH_BUDGETS
+      search.extended = true
       result.status = 'partial'
     }
     if (result.status === 'partial') {
-      // A static goal can wait for a settled route: a provisional walk may
-      // enter a one-way dead end. Dynamic pursuit must keep up with a moving
-      // goal, so it may walk the prefix but never commits to it: it stops
-      // before unfinished edits and before a drop deeper than maxDropDown,
-      // which only water can land and walking cannot climb back.
+      // During an extended search, and for dynamic pursuit, walk only the
+      // reversible prefix: stop before edits or a deep one-way water drop.
+      // Other static searches still wait for their initial budget.
       let above = Math.floor(search.start.y)
-      const firstCommitment = dynamicGoal
+      const firstCommitment = dynamicGoal || search.extended
         ? result.path.findIndex(node => {
           const drop = above - Math.floor(node.y)
           above = Math.floor(node.y)
@@ -594,6 +596,9 @@ function inject (bot) {
     }
 
     if (search?.status === 'partial') {
+      // A threat can arrive after the additional search has started. End that
+      // budget immediately; the normal timeout path then chooses the result.
+      if (search.extended && stateMovements.navigationUrgent?.()) search.context.timeout = 0
       const results = search.context.compute()
       results.path = postProcessPath(results.path.map(node => Object.assign(new Move(), node, { toBreak: [...node.toBreak], toPlace: [...node.toPlace] })))
       const target = path[0]

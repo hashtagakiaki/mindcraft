@@ -319,6 +319,8 @@ function routeMovements(bot, movementOverride = null, positionPolicy = null) {
     // A drop of any height into water is a normal move. The pathfinder runs it only on a settled
     // route (success or timeout), so it cannot strand the bot on an unfinished route's guess.
     const movements = supplied ?? new pf.Movements(bot);
+    movements.navigationUrgent = () => Object.values(bot.entities ?? {}).some(entity =>
+        mc.isHostile(entity) && entity.position && bot.entity.position.distanceSquared(entity.position) <= 16 ** 2);
     const editPolicy = navigationPolicy();
     if (!nativeNavigationEditScopeActive() && (editPolicy || operationContext()?.nativeNavigationNoEdits)) {
         const policy = editPolicy ?? { allowDig: false, scaffold: 'forbid', scaffoldBlocks: [] };
