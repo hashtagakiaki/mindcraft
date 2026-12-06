@@ -628,3 +628,21 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 - 移動ベンチ（`1caf9af`、scripted、20場面×3、jobs 2、`/tmp/mindcraft-movement-1caf9af`）：到着数は全20場面でcompare32と同じ。17場面が3/3、`movement-qa-cooked-ascent`・`movement-qa-cooked-spruce`・`movement-qa-night-cave` は各0/3。全場面の各試行の最大経路掘削は基準を超えなかった（上昇21、spruce 20、night 21、whitebed-climb 3、oak 3、valley 5、stone-cavity 38、vine 7は同じ最大値）。成功したnavigation callまたは場面の平均時間に20%超の増加はない。
 - cooked-spruce の1試行はconsole応答待ちのinventory polling errorで終了したため、同じcommitで1回再試行した。再試行は基準どおりtimeout・20掘削。フルベンチの到着数は0/3のまま。これはQA観測エラーで、追加のbot所見はない。
 - 全結果のmovement summaryは `python3 -m mindcraft_qa summary --movement --results /tmp/mindcraft-movement-1caf9af` で確認した。集計値は、navigation・到着・経路掘削のいずれもcompare32を超える回帰を示さなかった。
+
+### 0cf5322 の goToSurface 延長が cooked で長時間化する問題（2026-12-07）
+
+- compare34 の `9e3bc1a2` は `(69.33,62.75,74.54)` から上昇ループへ入り、228.3秒後に `(81.66,73.54,77.51)` で `arrival_unconfirmed`、goToSurface 区間で約33掘削した。`5e7cba5d` は水中の `(48.7,61.70,45.74)` で3.7秒の `route_not_found`。後の `(48.50,70,45.5)` からの呼び出しは上昇目標へ16ブロック刻みで進み、180秒区間を延長しながら約480秒・約52掘削して `search_limit`。同位置の最高支持ブロックはy=143、近くにはy=81の安全候補があり、山体内部から遠い山頂を狙うケースだった。
+- **原因**：1caf9af の上昇分岐は「現在より24ブロック高い候補が検索範囲内に1つでもある」を地下判定としていた。現在列の地表、overworldの地表高度帯、より低く近い候補を考慮せず、通常の `goToSurface` が使う180秒予算を900秒の上昇予算へ置き換えていた。
+- **修正**：同じ列に現在高度±2ブロックの安全候補があれば上昇分岐を使わない。分岐は overworld の `minY + height / 3`（1.21.1でy=64）より低く、48ブロック以上高い候補があるときに限る。分岐しないsurface経路には75秒の上限を渡す。水中の完全経路プレビュー、900秒の地下上昇、進捗のある区間のみ続ける挙動、エラーコード保持は維持する。
+- LLMなしのCaseServerでseed `1626273322563988` を同じ座標から比較した（Node 20、同一read-only dependencies）。所要時間はSDK呼び出し値、掘削は確認済みroute edit。
+
+  | 座標 | `8046eec` | `0cf5322` | 修正後 |
+  |---|---|---|---|
+  | `(69.33,62.75,74.54)` | 2.8秒・成功・0掘削 | 152.0秒・成功・23掘削 | 2.8秒・成功・0掘削 |
+  | `(48.50,70,45.5)` | 77.5秒・`no_progress`・25掘削 | 249.6秒・`search_limit`・31掘削 | 76.6秒・`search_limit`・21掘削 |
+  | 水中 `(48.7,61.70,45.74)` | 3.8秒・`route_not_found`・0掘削 | — | 3.7秒・`route_not_found`・0掘削 |
+
+- switch-from-blocked-resource の同じ `(819.488668,8,-104.516307)` へ隔離CaseServerの実行用copyで移し、修正後は723.4秒で地表y=64に到着、99ブロックを掘った。1caf9afの先行再現は720.2秒・96掘削で、地下復帰の上昇効果を維持した。world templateは変更していない。
+- 必須offline suite、`surface_navigation`、`pathfinder_fork`、`reach_position`、`recovery_replanning`、`enemy_retreat`、`block_interaction` は成功。
+- 移動ベンチ（commit `9b451e7`、scripted、20場面×3、jobs 2、`/tmp/mindcraft-movement-9b451e7`）はcompare32と全20場面の到着数が一致した。`cooked-ascent`、`cooked-spruce`、`night-cave` はどちらも各0/3、他は3/3。掘削数はcooked-ascent 20.3、cooked-spruce 20、night-cave 21で、compare32の20.3、19.3、21と同等。ほかの場面も掘削の明確な増加や成功navigationの20%超の時間増加は見られなかった。
+- `skeleton-land` の最初の一括実行はrunnerが同一taskの終端記録重複を報告して1試行を作れなかったため、同じcommitでこのケースを単独3回再実行し、3/3成功を確認した。ベンチ全体のsummaryは `python3 -m mindcraft_qa summary --movement --results /tmp/mindcraft-movement-9b451e7`、再実行分は `/tmp/mindcraft-skeleton-land-9b451e7`。LLMを使うQAは実行していない。

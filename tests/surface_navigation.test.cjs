@@ -39,7 +39,7 @@ function makeBot() {
   bot.registry = registry
   bot.output = ''
   bot.interrupt_code = false
-  bot.game = { minY: -16, height: 48 }
+  bot.game = { dimension: 'overworld', minY: -16, height: 48 }
   bot.entity = { position: new Vec3(0.5, 1, 0.5), height: 1.8, onGround: false }
   bot.blocks = new Map()
   bot.put = (x, y, z, name) => {
@@ -100,10 +100,32 @@ async function main() {
     assert.equal(surfaceFailure.code, 'search_limit', 'surface navigation preserves the search failure')
     assert.equal(surfaceFailure.navigation.code, 'search_limit')
 
+    // A nearby ridge must not turn an exposed lowland surface into an underground
+    // ascent. The bot should keep the ordinary, no-edit path to its local surface.
     bot = makeBot()
     bot.fillSurface()
-    for (let x = -10; x <= 10; x++) for (let z = -10; z <= 10; z++) bot.put(x, 40, z, 'stone')
-    bot.game.height = 80
+    for (let x = 5; x <= 7; x++) for (let z = -1; z <= 1; z++) bot.put(x, 40, z, 'stone')
+    bot.entity.position = new Vec3(0.5, 13, 0.5)
+    bot.entity.onGround = true
+    assert.equal(await runSurface(bot), true, `lowland surface is reached without ascent: ${bot.output}`)
+    assert.equal(bot.lastGoal.constructor.name, 'GoalCompositeAny', 'a distant high candidate does not select segmented ascent')
+    assert.equal(bot.pathfinder.movements.canDig, false, 'surface navigation retains its normal no-edit policy')
+
+    // A high ridge over the overworld surface band is ordinary surface navigation,
+    // even when the current column itself has no candidate near the bot's height.
+    bot = makeBot()
+    bot.fillSurface()
+    for (let x = -1; x <= 1; x++) for (let z = -1; z <= 1; z++) bot.put(x, 144, z, 'stone')
+    bot.game.height = 240
+    bot.entity.position = new Vec3(0.5, 70, 0.5)
+    bot.entity.onGround = true
+    assert.equal(await runSurface(bot), true, `surface-band position does not enter segmented ascent: ${bot.output}`)
+    assert.equal(bot.lastGoal.constructor.name, 'GoalCompositeAny')
+
+    bot = makeBot()
+    bot.fillSurface()
+    for (let x = -10; x <= 10; x++) for (let z = -10; z <= 10; z++) bot.put(x, 64, z, 'stone')
+    bot.game.height = 104
     bot.entity.position = new Vec3(0.5, 8, 0.5)
     bot.entity.onGround = true
     bot.put(0, 9, 0, 'stone')
@@ -121,14 +143,16 @@ async function main() {
         { name: 'Timeout' })
     }
     assert.equal(await runSurface(bot), true, `underground ascent reaches confirmed surface: ${bot.output}`)
-    assert.equal(bot.entity.position.y, 41)
-    assert.equal(ascentSteps, 3, 'an upward-progressing timed-out segment is continued')
+    assert.equal(bot.entity.position.y, 65)
+    assert.equal(ascentSteps, 4, 'an upward-progressing timed-out segment is continued')
 
     bot = makeBot()
     bot.fillSurface()
-    bot.entity.position = new Vec3(0.5, -12, 0.5)
+    bot.game.minY = -64
+    bot.game.height = 96
+    bot.entity.position = new Vec3(0.5, -40, 0.5)
     bot.entity.onGround = true
-    bot.put(0, -8, 0, 'stone')
+    bot.put(0, -36, 0, 'stone')
     bot.inventory = { items: () => [] }
     bot.pathfinder.goto = async () => { throw Object.assign(new Error('stalled'), { name: 'NavigationStallTimeoutError' }) }
     assert.equal(await runSurface(bot), false)
@@ -136,9 +160,11 @@ async function main() {
 
     bot = makeBot()
     bot.fillSurface()
-    bot.entity.position = new Vec3(0.5, -12, 0.5)
+    bot.game.minY = -64
+    bot.game.height = 96
+    bot.entity.position = new Vec3(0.5, -40, 0.5)
     bot.entity.onGround = true
-    bot.put(0, -8, 0, 'stone')
+    bot.put(0, -36, 0, 'stone')
     bot.inventory = { items: () => [] }
     bot.pathfinder.goto = async () => { throw new Error('fixture dig failed') }
     assert.equal(await runSurface(bot), false)

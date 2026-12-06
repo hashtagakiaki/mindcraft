@@ -254,6 +254,7 @@ const REACH_POSITION_MAX_DISTANCE = 512;
 const REACH_POSITION_MAX_SEGMENTS = 32;
 const REACH_POSITION_MAX_DURATION_MS = 180_000;
 const SURFACE_ASCENT_MAX_DURATION_MS = 900_000;
+const SURFACE_ROUTE_MAX_DURATION_MS = 75_000;
 const REACH_POSITION_SEARCH_RADIUS = 64;
 const REACH_POSITION_SEARCH_TIMEOUT_MS = 1_200;
 const REACH_POSITION_SEARCH_TICK_MS = 60;
@@ -278,6 +279,7 @@ const DROP_LANDING_SCAN_BLOCKS = 16;
 // A drop popped from a log six blocks up reaches the floor within about two seconds.
 const DROP_FALL_WAIT_MS = 2500;
 const SURFACE_SEARCH_RADIUS = 16;
+const SURFACE_ASCENT_MIN_HEIGHT = 48;
 const SURFACE_WATER_PREVIEW_MS = 3000;
 const SURFACE_ARRIVAL_Y_TOLERANCE = 0.25;
 const SURFACE_SETTLE_TICKS = 2;
@@ -3247,7 +3249,8 @@ async function recoverInterruptedNavigation(bot, goal, movements, hazard) {
 }
 
 export async function goToGoal(bot, goal, movementOverride = null, options = {}) {
-    return navigate(bot, goal, { movementOverride, positionRoute: options?.positionRoute ?? null });
+    return navigate(bot, goal, { movementOverride, positionRoute: options?.positionRoute ?? null,
+        maxDurationMs: options?.maxDurationMs ?? null });
 }
 
 function navigationFailure(code, reason, detail = {}) {
@@ -3258,13 +3261,14 @@ function hasUnconfirmedNavigationCell(bot, attempts) {
     return [...attempts.values()].some(position => bot.pathfinder.navigationUnconfirmedAt?.(position));
 }
 
-async function navigate(bot, goal, { movementOverride = null, positionRoute = null, continuous = null } = {}) {
+async function navigate(bot, goal, { movementOverride = null, positionRoute = null, continuous = null,
+    maxDurationMs = null } = {}) {
     if (navigationOwners.has(bot)) throw navigationFailure('runtime_error', 'Another navigation already owns this pathfinder.');
     navigationOwners.add(bot);
     const recovery = navigationRecovery(bot);
     try {
         const run = async () => {
-            if (!continuous) return runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery);
+            if (!continuous) return runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery, maxDurationMs);
             return trackNavigationSegment(bot, async () => {
                 const watch = watchDynamicNavigation(bot, movementOverride, recovery, continuous.suspend, continuous.restore);
                 try { return await continuous.run(watch); }
@@ -3282,14 +3286,16 @@ async function navigate(bot, goal, { movementOverride = null, positionRoute = nu
     }
 }
 
-async function runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery) {
+async function runStaticNavigation(bot, goal, movementOverride, positionRoute, recovery, maxDurationMs = null) {
     const owner = operationContext() ?? getActionContext(bot);
     const startedAt = Date.now();
-    const deadline = startedAt + REACH_POSITION_MAX_DURATION_MS;
+    const durationMs = Number.isFinite(maxDurationMs) && maxDurationMs > 0
+        ? Math.min(maxDurationMs, REACH_POSITION_MAX_DURATION_MS) : REACH_POSITION_MAX_DURATION_MS;
+    const deadline = startedAt + durationMs;
     const digMark = routeDigMark(bot);
     const active = () => {
         recovery.active();
-        if (Date.now() >= deadline) throw navigationFailure('search_limit', 'Navigation exceeded its 180-second budget.');
+        if (Date.now() >= deadline) throw navigationFailure('search_limit', `Navigation exceeded its ${durationMs / 1000}-second budget.`);
     };
     const previousMovements = bot.pathfinder.movements;
     const explicit = movementOverride && typeof movementOverride === 'object';
@@ -5903,8 +5909,21 @@ export async function goToSurface(bot) {
     let navigationFailure = null;
     let navigationCause = null;
     try {
-        const ascentTarget = surfaceCandidates.find(candidate => candidate.y > feetY + 24);
-        const underground = !bot.entity.isInWater && ascentTarget;
+        // A high candidate elsewhere in the search radius does not make the current
+        // position underground: valleys and surface water can sit well below nearby
+        // ridges. Start the costly ascent mode only when this column has no safe
+        // surface at the bot's current level.
+        const localSurface = candidates.some(candidate =>
+            candidate.x === centerX && candidate.z === centerZ && Math.abs(candidate.y - feetY) <= 2);
+        const ascentTarget = localSurface ? null : surfaceCandidates.find(candidate =>
+            candidate.y > feetY + SURFACE_ASCENT_MIN_HEIGHT);
+        // In the supported overworld, terrain near sea level can be far below a
+        // nearby peak without being underground. Keep the segmented, edit-enabled
+        // route for genuinely low underground starts while ordinary surface routes
+        // use the same bounded behavior as navigation before the ascent extension.
+        const belowOverworldSurfaceBand = bot.game.dimension === 'overworld'
+            && feetY < minY + Math.floor(height / 3);
+        const underground = !bot.entity.isInWater && belowOverworldSurfaceBand && ascentTarget;
         if (underground) {
             // A global surface search can repeatedly tunnel sideways at cave level.
             // Settle ascending segments, allowing the normal route executor to dig
@@ -5946,7 +5965,7 @@ export async function goToSurface(bot) {
             const local = findLoadedSurfaceCandidate(bot, current.x, current.z, minY, minY + height, movements);
             if (local && local.y > feetY + 24 && isAtSurfaceCandidate(bot, local, minY, minY + height, movements)) return true;
         }
-        moved = await goToGoal(bot, goal, movements);
+        moved = await goToGoal(bot, goal, movements, { maxDurationMs: SURFACE_ROUTE_MAX_DURATION_MS });
         requireActiveTarget(bot);
         if (moved && bot.entity.onGround !== true && typeof bot.waitForTicks === 'function') {
             await bot.waitForTicks(SURFACE_SETTLE_TICKS);
