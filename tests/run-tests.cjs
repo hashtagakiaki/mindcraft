@@ -411,6 +411,25 @@ async function testNavigation(root) {
   // Other navigation errors are raised, not turned into a new heading.
   bot.pathfinder.goto = async () => { throw new Error('unexpected runtime failure') }
   await assert.rejects(skills.exploreUntilBlock(bot, { blockTypes: ['bell'] }), /unexpected runtime failure/)
+  // A frozen sea is not ground: a column whose topmost block is ice over water is skipped like open water, and the heading turns to the land beside it.
+  const frozenSea = new Set()
+  bot.blockAt = position => {
+    const key = `${Math.floor(position.x)},${Math.floor(position.z)}`
+    if (frozenSea.has(key) || [...frozenSea].some(entry => entry.startsWith('x') && Math.floor(position.x) >= Number(entry.slice(1)))) {
+      if (position.y === 0) return { name: 'ice', boundingBox: 'block' }
+      if (position.y === -1) return { name: 'water', boundingBox: 'empty' }
+      return { name: 'air', boundingBox: 'empty' }
+    }
+    return groundAt(position)
+  }
+  frozenSea.add('x1')
+  bot.entity.position = movablePosition(0, 0)
+  bot.exploreGoals = []
+  bot.pathfinder.goto = async goal => { bot.exploreGoals.push(goal); bot.entity.position = movablePosition(goal.x, goal.z) }
+  const sea = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 50 })
+  assert.ok(bot.exploreGoals.length > 0 && bot.exploreGoals.every(goal => goal.x < 1), 'no wander goal is aimed at ice over water')
+  frozenSea.clear()
+  bot.blockAt = groundAt
   bot.pathfinder.goto = () => delay(5)
   const timedOut = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 1 })
   assert.equal(timedOut.status, 'not_found')

@@ -4716,8 +4716,9 @@ const EXPLORE_STEP_FAILURE_CODES = new Set(['route_not_found', 'search_limit', '
 const exploreTrails = new WeakMap();
 
 // Feet position on the topmost ground of a loaded column, scanned from the world top so a bot
-// underground still aims at the real surface. Trunks, water and lava return null so wandering
-// turns elsewhere: open-water recovery cannot find a landing.
+// underground still aims at the real surface. Trunks, water, lava and ice over water return null so
+// wandering turns elsewhere: open-water recovery cannot find a landing, and a route aimed at a frozen
+// sea kept entering the water below the sheet (mindcraft-qa cooked, 2026-12-07: all 7 failed runs aimed at one).
 function exploreSurfaceTarget(bot, x, z) {
     const column = new Vec3(Math.floor(x), 0, Math.floor(z));
     const minY = bot.game?.minY ?? -64;
@@ -4726,6 +4727,7 @@ function exploreSurfaceTarget(bot, x, z) {
         if (!block) return null;
         if (block.name === 'water' || block.name === 'lava' || block.name.endsWith('_log')) return null;
         if (block.boundingBox !== 'block' || block.name.endsWith('_leaves')) continue;
+        if (block.name === 'ice' && bot.blockAt(column.offset(0, y - 1, 0))?.name === 'water') return null;
         return { x: column.x, y: y + 1, z: column.z };
     }
     return null;
