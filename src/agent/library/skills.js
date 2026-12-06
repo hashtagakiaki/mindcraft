@@ -4714,10 +4714,6 @@ const EXPLORE_TURNS = [0, 1, -1, 2, -2, 3, -3].map(turn => turn * Math.PI / 4);
 const EXPLORE_STEP_FAILURE_CODES = new Set(['route_not_found', 'search_limit', 'no_progress']);
 // Consecutive calls that start where the previous one ended keep its origin and heading.
 const exploreTrails = new WeakMap();
-// A wander step is one stepDistance leg: a route still running after this long (steep ground aimed
-// at from a peak, a detour around water) is a bad direction, so the next heading is tried instead of
-// spending goToGoal's 180 s (mindcraft-qa cooked scripted calls, 2026-12-07: 3 of 16 spent 180 s on a step).
-const EXPLORE_STEP_MAX_DURATION_MS = 60_000;
 
 // Feet position on the topmost ground of a loaded column, scanned from the world top so a bot
 // underground still aims at the real surface. Trunks, water and lava return null so wandering
@@ -4835,7 +4831,7 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
         // A step that is unreachable or stalls counts as a failed direction and the next heading is
         // tried; movement it made before failing still counts. Other errors are raised.
         try {
-            await goToGoal(bot, new pf.goals.GoalNear(target.x, target.y, target.z, 3), null, { maxDurationMs: EXPLORE_STEP_MAX_DURATION_MS });
+            await goToGoal(bot, new pf.goals.GoalNear(target.x, target.y, target.z, 3));
         } catch (err) {
             const code = err?.navigation?.code;
             if (isActionCancelled(bot, context)) return finish({ ok: false, status: 'cancelled', code: 'cancelled', reason: 'Exploration cancelled.', ...failure() });

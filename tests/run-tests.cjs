@@ -420,25 +420,6 @@ async function testNavigation(root) {
   await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 50 })
   assert.ok(bot.exploreGoals.length > 0 && bot.exploreGoals.every(goal => goal.x < 1), 'no wander goal is aimed at a cliff floor')
   bot.blockAt = groundAt
-  // A step whose route is still running after its 60 s budget turns to another heading instead of waiting out goToGoal's 180 s.
-  {
-    const realNow = Date.now
-    let offset = 0
-    bot.exploreSteps = 0
-    bot.pathfinder.goto = goal => new Promise((resolve, reject) => {
-      if (++bot.exploreSteps > 1) { bot.entity.position = movablePosition(goal.x, goal.z); bot.navigation.blocks = [{ name: 'bell', position: { x: 90, y: 70, z: 5 } }]; return resolve() }
-      offset += 61_000
-      bot.pathfinder.goal = goal
-      bot.pathfinder.setGoal = replacement => { bot.pathfinder.goal = replacement; reject(Object.assign(new Error('Goal changed'), { name: 'GoalChanged' })) }
-    })
-    Date.now = () => realNow() + offset
-    try {
-      const slowStep = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'] })
-      assert.deepEqual([slowStep.status, slowStep.steps, slowStep.failedSteps], ['found', 2, 1])
-      assert.ok(slowStep.elapsedMs < 120_000, `the slow step ends at its 60 s budget, not goToGoal's 180 s: ${slowStep.elapsedMs} ms`)
-    } finally { Date.now = realNow; delete bot.pathfinder.setGoal; bot.pathfinder.goal = null }
-    bot.navigation.blocks = []
-  }
   bot.pathfinder.goto = () => delay(5)
   const timedOut = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 1 })
   assert.equal(timedOut.status, 'not_found')
