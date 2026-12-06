@@ -646,3 +646,48 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 - 必須offline suite、`surface_navigation`、`pathfinder_fork`、`reach_position`、`recovery_replanning`、`enemy_retreat`、`block_interaction` は成功。
 - 移動ベンチ（commit `9b451e7`、scripted、20場面×3、jobs 2、`/tmp/mindcraft-movement-9b451e7`）はcompare32と全20場面の到着数が一致した。`cooked-ascent`、`cooked-spruce`、`night-cave` はどちらも各0/3、他は3/3。掘削数はcooked-ascent 20.3、cooked-spruce 20、night-cave 21で、compare32の20.3、19.3、21と同等。ほかの場面も掘削の明確な増加や成功navigationの20%超の時間増加は見られなかった。
 - `skeleton-land` の最初の一括実行はrunnerが同一taskの終端記録重複を報告して1試行を作れなかったため、同じcommitでこのケースを単独3回再実行し、3/3成功を確認した。ベンチ全体のsummaryは `python3 -m mindcraft_qa summary --movement --results /tmp/mindcraft-movement-9b451e7`、再実行分は `/tmp/mindcraft-skeleton-land-9b451e7`。LLMを使うQAは実行していない。
+
+### 段階0〜3の最終判定（2026-12-07、`5ddafbd`）
+
+- compare34（`0cf5322`）と compare35（`5ddafbd`）の LLM bot は、実行履歴で全て `gpt-6-luna`。結果は mindcraft-qa の `results/compare34-final-20261206`・`results/compare35-surface-20261206`。利用枠切れの run はない。
+- whitebed の基準：記録上の基準値 7.3/run は、`21c2706` の12-03の6 runだけの値。同じcommitを同じseed・同じ条件で測り直すと、3回とも約20/runになった。
+  - compare29：12 run・20.7
+  - compare32 の交互実行：12 run・20.6
+  - compare34 の交互実行：12 run・20.2
+- 7.3 は今の LLM の行動では再現しない標本なので、判定は同じ条件で測った `21c2706` と比べる。
+- 値は「成功数/run数・1 runあたりの経路掘削（うち移動の呼び出し中の分）」。
+
+  | 群 | `21c2706`（基準） | `0cf5322` | `5ddafbd` |
+  |---|---|---|---|
+  | whitebed | 同じ条件の36 run・20.5（移動 10.0）。compare34 の交互実行では 9/12・20.2（13.3） | 交互実行 9/12・19.9（11.3） | 4/6・11.2（9.0） |
+  | night | 4/14・44.2（25.9） | 2/6・33.3（30.8） | 2/6・44.5（38.3） |
+  | cooked | 7/11・40.5（26.4） | 1/6・48.5（42.0） | 2/6・25.5（19.5） |
+
+- **経路の掘削**：
+  - whitebed と cooked は基準より少ない。
+  - night は 44.5 対 44.2 で同程度。seed ごとのばらつき（33.0〜51.5）の範囲内。
+  - 移動の呼び出し中の分は基準より多い（38.3 対 25.9）。基準には `breakBlockAt` などの接近中の掘削（16.0/run）が別に入っており、区分の比率は版ごとの LLM の操作選択で変わる。
+- **regression**：`5ddafbd` は再実行なしで17/17成功。`0cf5322`（compare34）は16/17で、失敗した gather-oak-logs は SDK を1度も呼ばずに完了を報告した LLM の判断による。
+- **反射の競合・水中滞在が出た run の割合**：
+
+  | 群 | `21c2706`（全 run） | `5ddafbd` |
+  |---|---|---|
+  | night の反射の競合 | 20/110 | 0/6 |
+  | night の水中滞在 | 21/110 | 0/6 |
+  | cooked の反射の競合 | 41/125 | 1/6 |
+  | cooked の水中滞在 | 41/125（33%） | 3/6 |
+
+  cooked の水中滞在の 3/6 は、6 run の標本では基準の比率から外れない。
+- **段階2の確認**：
+  - 一時停止・再開・取消と、追従の契約の fixture は、段階2（`aa61b7b`）で追加した。以後の各修正で、必須 offline suite と関連 fixture とともに成功している。
+  - 深い水面での60秒待機（deep-water-wait）は、脱出の繰り返しが 51〜52 回から 0 回になった。`0a06265` 以降のベンチでも 3/3 到着・0 回のまま。
+  - `regress-underwater-exit` は compare34・35 とも成功。
+- **移動ベンチ**（`9b451e7`。source は `5ddafbd` と同一）：
+  - 到着数は全20場面で compare32 と一致した。
+  - 各場面の最大掘削は基準を超えず、平均時間の20%超の増加もない。
+  - 歩ける遠回りのある石壁は掘らない。
+- **観察**：
+  - cooked の成功は 2/6 で、基準の 7/11 より少ない。成功率は完了条件に含まれない。6 run では LLM の分岐との切り分けもしていない。
+  - 地下からの地上復帰は、素手の石掘りで約720秒かかる。
+  - どちらも段階4以降で扱う。
+- **判定**：以上から、段階0〜3の完了条件は満たしたと判断する。段階4（持続判定）は未着手。
