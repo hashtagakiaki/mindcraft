@@ -429,6 +429,12 @@ async function testNavigation(root) {
   const sea = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 50 })
   assert.ok(bot.exploreGoals.length > 0 && bot.exploreGoals.every(goal => goal.x < 1), 'no wander goal is aimed at ice over water')
   frozenSea.clear()
+  // A column whose ground lies more than stepDistance below the bot is a cliff no step walks down: the heading turns to higher ground.
+  bot.blockAt = position => position.x >= 1 ? (position.y <= -60 ? { name: 'stone', boundingBox: 'block' } : { name: 'air', boundingBox: 'empty' }) : groundAt(position)
+  bot.entity.position = movablePosition(0, 0)
+  bot.exploreGoals = []
+  await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 50 })
+  assert.ok(bot.exploreGoals.length > 0 && bot.exploreGoals.every(goal => goal.x < 1), 'no wander goal is aimed at a cliff floor')
   bot.blockAt = groundAt
   // A step whose route is still running after its 60 s budget turns to another heading instead of waiting out goToGoal's 180 s.
   {

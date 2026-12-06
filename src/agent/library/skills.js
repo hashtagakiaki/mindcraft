@@ -4822,6 +4822,10 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
             const angle = away + EXPLORE_TURNS[failures] + (failures === 0 ? (Math.random() - 0.5) * Math.PI / 3 : 0);
             target = exploreSurfaceTarget(bot, before.x + Math.cos(angle) * stepDistance, before.z + Math.sin(angle) * stepDistance);
             if (!target) lastFailure = { code: 'no_ground', reason: 'No loaded dry ground in the remaining wander directions.' };
+            else if (before.y - target.y > stepDistance) {
+                target = null;
+                lastFailure = { code: 'no_ground', reason: `The ground in the remaining wander directions is a cliff more than ${stepDistance} blocks below.` };
+            }
         }
         if (!target) return finish({ ok: false, status: 'blocked', code: lastFailure?.code ?? 'no_progress',
             reason: `Exploration found no way forward in ${EXPLORE_TURNS.length} directions${lastFailure ? `: ${lastFailure.reason}` : '.'}`, ...failure() });
