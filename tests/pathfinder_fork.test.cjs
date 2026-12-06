@@ -861,6 +861,33 @@ function testExtendedSearchMovesAndYieldsToThreats () {
   }
 }
 
+function testEnclosedInteractionContinuesEmptySearch () {
+  const { goals } = pathfinderFork()
+  const Move = pathfinderFork('./lib/move')
+  for (const urgent of [false, true]) {
+    const { bot, updates } = searchBot(new Map(), new Vec3(0.5, 64, 0.5))
+    bot.pathfinder.movements.navigationUrgent = () => urgent
+    const walk = new Move(0, 64, 1, 0, 1)
+    const context = { targetNeedsEdit: true, preferNoDig: false, timeout: 10,
+      openHeap: { peek: () => ({ requiresDig: false }) },
+      compute: () => ({ status: 'success', path: [walk], time: 11, visitedNodes: 2 }) }
+    bot.pathfinder.getPathFromTo = function * () {
+      yield { result: { status: 'timeout', path: [], time: 10, visitedNodes: 1 }, astarContext: context }
+    }
+    const goal = new goals.GoalLookAtBlock(new Vec3(3, 64, 0), {})
+    goal.isEnd = () => false
+    bot.pathfinder.setGoal(goal)
+    tickWithClock(bot, 1)
+    assert.equal(updates.at(-1).status, urgent ? 'timeout' : 'partial')
+    if (!urgent) {
+      assert.ok(context.timeout > 10, 'the existing search gets more time')
+      tickWithClock(bot, 1)
+      assert.equal(updates.at(-1).status, 'success', 'the same search settles the detour')
+    }
+    bot.pathfinder.setGoal(null)
+  }
+}
+
 // A drop deeper than maxDropDown lands only in water and cannot be walked back up.
 // A settled route takes it; pursuit on an unfinished route stops before it, as before an edit.
 function testDeepWaterDropWaitsForASettledRoute () {
@@ -1225,6 +1252,7 @@ async function main () {
   testPartialRouteWaitsForTheSettledDetour()
   testDynamicPartialWalksWithoutEditing()
   testExtendedSearchMovesAndYieldsToThreats()
+  testEnclosedInteractionContinuesEmptySearch()
   testBudgetOutWalksBeforeItsFirstEdit()
   testDeepWaterDropWaitsForASettledRoute()
   await testBudgetOutExecutesEdits()

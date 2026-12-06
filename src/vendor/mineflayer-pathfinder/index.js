@@ -17,7 +17,7 @@ const { recenterTarget } = require('./lib/recenter')
 const { holdClimbableDrift } = require('./lib/climbable')
 const nbt = require('prismarine-nbt')
 const interactableBlocks = require('./lib/interactable.json')
-const { GoalInvert } = require('./lib/goals')
+const { GoalInvert, GoalLookAtBlock } = require('./lib/goals')
 
 function inject (bot) {
   const lavaType = bot.registry.blocksByName.lava.id
@@ -509,6 +509,16 @@ function inject (bot) {
         !stateMovements.navigationUrgent?.() && context.preferNoDig && context.openHeap.peek()?.requiresDig === false &&
         result.path.some(node => node.toBreak.length > 0)) {
       context.includeDigs()
+      context.timeout += bot.pathfinder.thinkTimeout * DIG_SEARCH_BUDGETS
+      search.extended = true
+      result.status = 'partial'
+    }
+    // A fully enclosed interaction target can require both a long walking detour
+    // and a final edit. If the first search found no forward route, continue the
+    // same cost-ordered search instead of failing before it reaches the detour.
+    if (result.status === 'timeout' && !search.extended && !dynamicGoal &&
+        stateGoal instanceof GoalLookAtBlock && context.targetNeedsEdit &&
+        result.path.length === 0 && !stateMovements.waitForFullPath && !stateMovements.navigationUrgent?.()) {
       context.timeout += bot.pathfinder.thinkTimeout * DIG_SEARCH_BUDGETS
       search.extended = true
       result.status = 'partial'

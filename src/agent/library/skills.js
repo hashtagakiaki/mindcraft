@@ -253,6 +253,7 @@ const DEFAULT_NAVIGATION_CHECK_INTERVAL_MS = 250;
 const REACH_POSITION_MAX_DISTANCE = 512;
 const REACH_POSITION_MAX_SEGMENTS = 32;
 const REACH_POSITION_MAX_DURATION_MS = 180_000;
+const SURFACE_ASCENT_MAX_DURATION_MS = 900_000;
 const REACH_POSITION_SEARCH_RADIUS = 64;
 const REACH_POSITION_SEARCH_TIMEOUT_MS = 1_200;
 const REACH_POSITION_SEARCH_TICK_MS = 60;
@@ -3518,9 +3519,9 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
     const editedPositions = new Set();
     // Set by a repeated edit: pending edits stop pausing the stall clock until real progress.
     let repeatedEditSinceProgress = false;
-    const firstEditAt = position => {
+    const firstEditAt = (kind, position) => {
         if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) return false;
-        const key = `${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`;
+        const key = `${kind}:${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`;
         if (editedPositions.has(key)) {
             repeatedEditSinceProgress = true;
             return false;
@@ -3639,7 +3640,7 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         // below reports a completed dig or server-confirmed route placement as progress.
         let digProgressPending = false;
         const editConfirmed = (kind, position) => {
-            const first = firstEditAt(position);
+            const first = firstEditAt(kind, position);
             if (first) digProgressPending = true;
             record('navigation_edit_confirmed', { routeId: navigationRouteId, kind, first,
                 position: position && { x: position.x, y: position.y, z: position.z } });
@@ -5902,6 +5903,49 @@ export async function goToSurface(bot) {
     let navigationFailure = null;
     let navigationCause = null;
     try {
+        const ascentTarget = surfaceCandidates.find(candidate => candidate.y > feetY + 24);
+        const underground = !bot.entity.isInWater && ascentTarget;
+        if (underground) {
+            // A global surface search can repeatedly tunnel sideways at cave level.
+            // Settle ascending segments, allowing the normal route executor to dig
+            // or place confirmed scaffolds. Continue a timed-out segment only when
+            // it made upward progress; each route keeps its own 180 s failure bound.
+            const ascentDeadline = Date.now() + SURFACE_ASCENT_MAX_DURATION_MS;
+            await withNativeNavigationEditScope(() => withEmergencyNavigation(bot,
+                { allowDig: true, scaffold: 'leave', scaffoldBlocks: ['dirt', 'cobblestone'] }, async () => {
+                    const ascent = routeMovements(bot);
+                    ascent.canDig = true;
+                    ascent.canPlaceOn = true;
+                    ascent.allow1by1towers = true;
+                    ascent.scafoldingBlocks = ['dirt', 'cobblestone'].map(name => bot.registry.itemsByName[name]?.id)
+                        .filter(Number.isInteger);
+                    while (Math.floor(bot.entity.position.y) < ascentTarget.y) {
+                        requireActiveTarget(bot);
+                        if (Date.now() >= ascentDeadline) {
+                            throw navigationFailure('search_limit', 'Surface ascent exceeded its 900-second budget.');
+                        }
+                        const current = bot.entity.position.floored();
+                        const local = findLoadedSurfaceCandidate(bot, current.x, current.z, minY, minY + height, movements);
+                        if (local && local.y > feetY + 24 && isAtSurfaceCandidate(bot, local, minY, minY + height, movements)) return;
+                        const upward = new pf.goals.GoalY(Math.min(ascentTarget.y, current.y + 16));
+                        // Compare walking and necessary edits by cost immediately;
+                        // the open cave floor otherwise exhausts the search budget.
+                        upward.requiresTerrainEdit = () => true;
+                        try {
+                            await goToGoal(bot, upward, ascent);
+                        } catch (error) {
+                            if (error?.navigation?.code !== 'search_limit'
+                                || Math.floor(bot.entity.position.y) <= current.y) throw error;
+                        }
+                        if (Math.floor(bot.entity.position.y) <= current.y) {
+                            throw navigationFailure('no_progress', 'Surface ascent did not gain a level.');
+                        }
+                    }
+                }));
+            const current = bot.entity.position.floored();
+            const local = findLoadedSurfaceCandidate(bot, current.x, current.z, minY, minY + height, movements);
+            if (local && local.y > feetY + 24 && isAtSurfaceCandidate(bot, local, minY, minY + height, movements)) return true;
+        }
         moved = await goToGoal(bot, goal, movements);
         requireActiveTarget(bot);
         if (moved && bot.entity.onGround !== true && typeof bot.waitForTicks === 'function') {

@@ -53,6 +53,7 @@ function makeBot() {
     if (bot.unknown?.has(key(x, y, z))) return null
     return bot.blocks.get(key(x, y, z)) ?? bot.put(x, y, z, y < 12 ? 'air' : 'air')
   }
+  bot.dig = async block => { bot.put(block.position.x, block.position.y, block.position.z, 'air') }
   bot.modes = { isOn: () => false }
   bot.pathfinder = {
     movements: null,
@@ -98,6 +99,50 @@ async function main() {
     const surfaceFailure = bot.operation.calls.find(call => call.skill === 'skills.goToSurface').result
     assert.equal(surfaceFailure.code, 'search_limit', 'surface navigation preserves the search failure')
     assert.equal(surfaceFailure.navigation.code, 'search_limit')
+
+    bot = makeBot()
+    bot.fillSurface()
+    for (let x = -10; x <= 10; x++) for (let z = -10; z <= 10; z++) bot.put(x, 40, z, 'stone')
+    bot.game.height = 80
+    bot.entity.position = new Vec3(0.5, 8, 0.5)
+    bot.entity.onGround = true
+    bot.put(0, 9, 0, 'stone')
+    bot.inventory = { items: () => [] }
+    let ascentSteps = 0
+    bot.pathfinder.goto = async goal => {
+      assert.equal(goal.constructor.name, 'GoalY')
+      assert.equal(bot.pathfinder.movements.canDig, true, 'underground ascent may dig')
+      assert.equal(bot.pathfinder.movements.allow1by1towers, true, 'underground ascent may place scaffold')
+      bot.put(0, goal.y + 1, 0, 'air')
+      bot.put(0, goal.y - 1, 0, 'dirt')
+      bot.entity.position = new Vec3(0.5, goal.y, 0.5)
+      ascentSteps++
+      if (ascentSteps === 1) throw Object.assign(new Error('segment made progress before timing out'),
+        { name: 'Timeout' })
+    }
+    assert.equal(await runSurface(bot), true, `underground ascent reaches confirmed surface: ${bot.output}`)
+    assert.equal(bot.entity.position.y, 41)
+    assert.equal(ascentSteps, 3, 'an upward-progressing timed-out segment is continued')
+
+    bot = makeBot()
+    bot.fillSurface()
+    bot.entity.position = new Vec3(0.5, -12, 0.5)
+    bot.entity.onGround = true
+    bot.put(0, -8, 0, 'stone')
+    bot.inventory = { items: () => [] }
+    bot.pathfinder.goto = async () => { throw Object.assign(new Error('stalled'), { name: 'NavigationStallTimeoutError' }) }
+    assert.equal(await runSurface(bot), false)
+    assert.equal(bot.operation.calls.find(call => call.skill === 'skills.goToSurface').result.code, 'no_progress', bot.output)
+
+    bot = makeBot()
+    bot.fillSurface()
+    bot.entity.position = new Vec3(0.5, -12, 0.5)
+    bot.entity.onGround = true
+    bot.put(0, -8, 0, 'stone')
+    bot.inventory = { items: () => [] }
+    bot.pathfinder.goto = async () => { throw new Error('fixture dig failed') }
+    assert.equal(await runSurface(bot), false)
+    assert.equal(bot.operation.calls.find(call => call.skill === 'skills.goToSurface').result.code, 'runtime_error', bot.output)
 
     bot = makeBot()
     bot.fillSurface()

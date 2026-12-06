@@ -892,6 +892,33 @@ async function main() {
           [['dig', true, { x: 3, y: 64, z: 0 }]])
       }
 
+      // Digging a cell and then placing the first scaffold there are distinct
+      // progress events; a second dig/place cycle is still a repeated edit.
+      {
+        const bot = makeBot()
+        const events = []
+        bot._mindcraftDiagnosticRecord = (type, event) => { events.push({ type, ...event }); return true }
+        const cell = new Vec3(3, 64, 0)
+        bot.testState.setBlock(cell, 'stone')
+        bot.pathfinder.goto = async function (goal) {
+          this.goal = goal
+          const dug = bot.blockAt(cell)
+          await bot.dig(dug)
+          bot.emit('diggingCompleted', dug)
+          await bot.equip(bot.inventory.items().find(item => item.name === 'dirt'))
+          await bot.placeBlock(bot.blockAt(cell.offset(0, -1, 0)), new Vec3(0, 1, 0))
+          const scaffold = bot.blockAt(cell)
+          await bot.dig(scaffold)
+          bot.emit('diggingCompleted', scaffold)
+          await bot.placeBlock(bot.blockAt(cell.offset(0, -1, 0)), new Vec3(0, 1, 0))
+          bot.entity.position = new Vec3(4.5, 64, 0.5)
+        }
+        await runWithNavigationPolicy(bot, { allowDig: true, scaffold: 'leave', scaffoldBlocks: ['dirt'] },
+          () => skills.goToGoal(bot, new pathfinder.goals.GoalBlock(4, 64, 0)))
+        assert.deepEqual(events.filter(event => event.type === 'navigation_edit_confirmed').map(event => [event.kind, event.first]),
+          [['dig', true], ['place', true], ['dig', false], ['place', false]])
+      }
+
       const airborneSupport = makeBot({ gap: [2, 3, 4], corridor: true, airborneArrival: true })
       const airborneSupportResult = await reachPosition(airborneSupport, {
         position: { x: 4.5, y: 64, z: 0.5 }, allowScaffold: true, scaffoldBlocks: ['dirt'],

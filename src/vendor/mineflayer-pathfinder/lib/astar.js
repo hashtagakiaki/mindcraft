@@ -43,8 +43,8 @@ class AStar {
     // Emergency searches and goals with no usable end cell prioritize
     // travel cost. The end-cell check shares the first search slice.
     const firstSliceDeadline = this.startTime + Math.min(timeout, tickTimeout)
-    this.preferNoDig = !movements.waitForFullPath &&
-      !(movements.canDig && goal.requiresTerrainEdit?.(movements, firstSliceDeadline))
+    this.targetNeedsEdit = movements.canDig && goal.requiresTerrainEdit?.(movements, firstSliceDeadline) === true
+    this.preferNoDig = !movements.waitForFullPath && !this.targetNeedsEdit
     this.openHeap = new Heap((a, b) => a.requiresDig - b.requiresDig || a.f - b.f)
     this.openDataMap = new Map()
 
