@@ -4720,9 +4720,8 @@ const exploreTrails = new WeakMap();
 const EXPLORE_STEP_MAX_DURATION_MS = 60_000;
 
 // Feet position on the topmost ground of a loaded column, scanned from the world top so a bot
-// underground still aims at the real surface. Trunks, water, lava and ice over water return null so
-// wandering turns elsewhere: open-water recovery cannot find a landing, and a route aimed at a frozen
-// sea kept entering the water below the sheet (mindcraft-qa cooked, 2026-12-07: all 7 failed runs aimed at one).
+// underground still aims at the real surface. Trunks, water and lava return null so wandering
+// turns elsewhere: open-water recovery cannot find a landing.
 function exploreSurfaceTarget(bot, x, z) {
     const column = new Vec3(Math.floor(x), 0, Math.floor(z));
     const minY = bot.game?.minY ?? -64;
@@ -4731,7 +4730,6 @@ function exploreSurfaceTarget(bot, x, z) {
         if (!block) return null;
         if (block.name === 'water' || block.name === 'lava' || block.name.endsWith('_log')) return null;
         if (block.boundingBox !== 'block' || block.name.endsWith('_leaves')) continue;
-        if (block.name === 'ice' && bot.blockAt(column.offset(0, y - 1, 0))?.name === 'water') return null;
         return { x: column.x, y: y + 1, z: column.z };
     }
     return null;
@@ -4822,6 +4820,9 @@ async function exploreUntil(bot, { targets, find, stepDistance, timeoutMs }) {
             const angle = away + EXPLORE_TURNS[failures] + (failures === 0 ? (Math.random() - 0.5) * Math.PI / 3 : 0);
             target = exploreSurfaceTarget(bot, before.x + Math.cos(angle) * stepDistance, before.z + Math.sin(angle) * stepDistance);
             if (!target) lastFailure = { code: 'no_ground', reason: 'No loaded dry ground in the remaining wander directions.' };
+            // Ground more than a step below is a cliff or a frozen sea behind a long fall, not a leg: from a
+            // snow peak every route aimed there spent its budget and 5 of 8 headings found no sheep
+            // (mindcraft-qa cooked, seed 1626273322563988).
             else if (before.y - target.y > stepDistance) {
                 target = null;
                 lastFailure = { code: 'no_ground', reason: `The ground in the remaining wander directions is a cliff more than ${stepDistance} blocks below.` };
