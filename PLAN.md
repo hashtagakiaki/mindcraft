@@ -624,3 +624,7 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 
   地上復帰は素手の石掘りが69ブロックあり、この地形と空の在庫で時間がかかる。目標の高所候補へ上がる間、足場設置も実行された。これは指定位置の再現であり、全ての洞窟地形での成功時間を保証するものではない。
 - 必須offline suiteと `pathfinder_fork`、`reach_position`、`recovery_replanning`、`enemy_retreat`、`surface_navigation`、`block_interaction` fixture は成功した。移動ベンチ20場面×3の結果は、下記のこの節に追記する。
+
+- 移動ベンチ（`1caf9af`、scripted、20場面×3、jobs 2、`/tmp/mindcraft-movement-1caf9af`）：到着数は全20場面でcompare32と同じ。17場面が3/3、`movement-qa-cooked-ascent`・`movement-qa-cooked-spruce`・`movement-qa-night-cave` は各0/3。全場面の各試行の最大経路掘削は基準を超えなかった（上昇21、spruce 20、night 21、whitebed-climb 3、oak 3、valley 5、stone-cavity 38、vine 7は同じ最大値）。成功したnavigation callまたは場面の平均時間に20%超の増加はない。
+- cooked-spruce の1試行はconsole応答待ちのinventory polling errorで終了したため、同じcommitで1回再試行した。再試行は基準どおりtimeout・20掘削。フルベンチの到着数は0/3のまま。これはQA観測エラーで、追加のbot所見はない。
+- 全結果のmovement summaryは `python3 -m mindcraft_qa summary --movement --results /tmp/mindcraft-movement-1caf9af` で確認した。集計値は、navigation・到着・経路掘削のいずれもcompare32を超える回帰を示さなかった。
