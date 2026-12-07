@@ -826,7 +826,7 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 - **段階2以降の版を合わせた比較**：
   - 対象は `5ddafbd` 12 run、`310d5c3` 6〜12 run、`914971d` 6 run。いずれも移動層の構成は同じで、差は地上復帰・探索の崖・遠距離の敵への接近の個別修正。
   - whitebed：24 run・17.3/run。`21c2706` の42 run（18.6/run）より少ない。
-  - cooked：30 run・25.3/run。`21c2706` は 40.5。
+  - cooked：30 run・23.3/run。`21c2706` は 40.5。
   - night：24 run・37.3/run。`21c2706` は 44.2。
   - regression：sheep-pen 以外の failure は全て LLM の完了報告か操作選択で、移動の失敗はない。17 case の各 case は、いずれかの最終版で毎回成功している。
 - **night の水中滞在 3/6**：
