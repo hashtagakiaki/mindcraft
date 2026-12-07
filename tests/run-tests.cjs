@@ -190,6 +190,7 @@ export function isSleepableNight(bot) { return bot.time?.timeOfDay >= 12541 && b
 export function isEntityType(name) { return name === 'cow'; }
 export function shouldPlaceTorch() { return false; }
 export function getNearbyEntities(bot) { return bot.navigation.entities || []; }
+export function isRangedThreat(enemy) { return enemy?.name === 'skeleton'; }
 export function getPosition(bot) { return bot.entity.position; }
 export function getInventoryCounts(bot) { return bot.navigation.inventory || {}; }
 export function getNearestFreeSpace(bot) { return bot.navigation.freeSpace || { x: 0, y: 0, z: 0 }; }
