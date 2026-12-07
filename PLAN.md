@@ -714,3 +714,39 @@ mindcraft-qa の compare6（2026-12-01、`6c14292`、35 run）で見つかった
 - fixture：`tests/run-tests.cjs` に、崖の底の列を狙わない探索のケースを追加。必須 offline suite と `surface_navigation`・`pathfinder_fork`・`reach_position`・`recovery_replanning`・`enemy_retreat`・`block_interaction`・`native_sdk` は成功。
 - **移動ベンチ**（`f6bd590`、scripted、3回×jobs 2、`/tmp/mv-f6`）：eval 側の場面を2つ変えた。`qa-cooked-descent`（探索の最初の歩が崖下の氷面 `(-7,63,21)` へ降りる記録）は、探索がその方角を選ばなくなった設計と両立しないので削除した。`qa-cooked-oneway`（最初の歩が51ブロックの下り）は `goToPosition` で同じ目標へ移動する場面に置き換えた（`5ddafbd` も `f6bd590` も 3/3・約61秒・掘削12）。残る19場面は到着数が `9b451e7` の基準と全て一致し、掘削の最大・平均時間も基準と同等。`skeleton-water` は一度 2/3 が出たが、`defendSelf` だけの場面で探索を通らず、全体の再実行は 3/3。
 - 観察：崖の方角を除いても、山腹で `no_progress` を繰り返す経路はある。LLM の qa で羊が見つかるかは、この確認の外。
+
+### 段階0〜3の最終判定の更新（2026-12-07、`310d5c3`）
+
+- 前の節の判定（`5ddafbd`、各6 run）を、標本を足した結果と最終版 `310d5c3` の結果で更新する。
+  - `5ddafbd` は compare35・36 を合わせて各12 run、regression は2回。
+  - `310d5c3`（探索の崖方角の修正）は compare37 で各6 run、regression は1回。
+  - LLM bot は全て `gpt-6-luna`。利用枠切れの run はない。
+- 値は「成功数/run数・1 runあたりの経路掘削（うち移動の呼び出し中の分）」。
+
+  | 群 | `21c2706`（基準） | `5ddafbd`（12 run） | `310d5c3`（6 run） |
+  |---|---|---|---|
+  | whitebed | 12-03の6 run：5/6・7.3（移動 2.2）。同じ条件の再測定36 run：20.5（移動 10.0） | 9/12・14.4（9.3） | 5/6・10.7（**2.0**） |
+  | night | 4/14・44.2（25.9） | 4/12・36.8（30.8） | 2/6・35.0（31.7） |
+  | cooked | 7/11・40.5（26.4） | 6/12・26.1（18.0） | 4/6・18.3（4.5） |
+  | regression | — | 17/17、17/17 | 16/17 |
+  | 反射の競合が出た run（cooked / night） | 41/125・20/110 | 1/12・0/12 | 0/6・0/6 |
+  | 水中滞在が出た run（cooked / night） | 41/125・21/110 | 4/12・0/12 | 0/6・0/6 |
+
+- **経路の掘削**：
+  - cooked と night は、どちらの版も `21c2706` より少ない。
+  - whitebed の移動による掘削は、`310d5c3` で 2.0/run。12-03の基準の2.2/run以下になった。
+  - whitebed の合計 10.7 が12-03の 7.3 を上回る分は、採集接近（7.7/run）。LLM が明示的に指示した採掘に伴い、移動層の経路選択とは別に扱う（「段階3の最終判定」の節）。
+- **regression**：`310d5c3` の sheep-pen の1件は、navigation 呼び出し0回・31秒で完了を報告した LLM の判断（false_complete）による。移動は関与していない。`5ddafbd` は2回とも17/17。
+- **cooked の成功率**：`310d5c3` は 4/6 で、基準の 7/11 と同程度に戻った。`5ddafbd` までの失敗は、探索が雪山の崖下の凍った海へ向かったことでほぼ説明できた。この不具合は両版に共通で、`f6bd590` で崖の方角を飛ばすようにした（前節）。
+- **段階2の確認**：
+  - 以下の fixture は必須 offline suite に入っており、`713478c` で成功した。
+    - 一時停止・再開・取消、mode の介入：`recovery_replanning`、`action_manager`
+    - 追従の契約（範囲内で待機 → 相手が移動 → 追従を再開 → 危険脱出 → 取消）：`enemy_retreat`
+    - pathfinder への書き込みは移動層だけ：`navigation_ownership`
+    - `protectArea`、legacy の契約：`native_sdk`
+  - 移動ベンチ（`9b451e7`）：
+    - `deep-water-wait` は 3/3 到着・脱出 0 回。
+    - `lidded-water` は脱出 1 回。
+    - `corners` と `stone-wall-detour` は掘削 0 回。
+  - `f6bd590` のベンチ（19場面）も、到着数が基準と一致した。
+- **判定**：段階0〜3の完了条件を満たした。段階4（持続判定）は未着手。
