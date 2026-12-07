@@ -418,10 +418,35 @@ async function main() {
         await following
       }
     }
+    // A skeleton fires from any distance, so combat never backs away from one:
+    // it closes on a skeleton standing inside the retreat distance.
+    {
+      const bot = makeBot(), target = enemy(32, 3.3, 'skeleton')
+      bot.entities[32] = target
+      bot.nearestEntity = predicate => Object.values(bot.entities).find(predicate) ?? null
+      bot.inventory.slots = []
+      bot.getEquipmentDestSlot = slot => ({ hand: 36, 'off-hand': 45 })[slot]
+      bot.equip = async () => {}
+      bot.lookAt = async () => {}
+      bot.attack = async () => {}
+      bot.deactivateItem = () => {}
+      bot.setControlState = () => {}
+      bot.getControlState = () => false
+      const fight = skills.defendSelf(bot, 8)
+      try {
+        const end = Date.now() + 3000
+        while (bot.installed.length < 1 && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10))
+        assert.equal(bot.installed.length, 1, 'combat sets a goal against a close skeleton')
+        assert.equal(bot.installed.at(-1).constructor.name, 'GoalFollow', 'a close skeleton is approached, not retreated from')
+      } finally {
+        bot.interrupt_code = true
+        await fight
+      }
+    }
     // A knocked-back enemy can stop between melee reach and the old retreat
     // threshold. Combat must pursue again instead of waiting out of reach.
     {
-      const bot = makeBot(), target = enemy(31, 2.5, 'skeleton')
+      const bot = makeBot(), target = enemy(31, 2.5)
       bot.entities[31] = target
       bot.nearestEntity = predicate => Object.values(bot.entities).find(predicate) ?? null
       bot.inventory.slots = []

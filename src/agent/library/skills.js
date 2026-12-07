@@ -1477,11 +1477,13 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                         await new Promise(resolve => setTimeout(resolve, COMBAT_CHECK_INTERVAL_MS));
                         continue;
                     }
-                    if (distance < 3.4) retreating = true;
+                    // Backing away cannot take the bot out of a ranged mob's
+                    // fire, so a skeleton is always closed on and struck.
+                    if (distance < 3.4 && !world.isRangedThreat(target)) retreating = true;
                     // Knockback can leave a target stationary between the
                     // retreat goal and the old 4.4 exit threshold. Pursue as
                     // soon as it is outside the striker's actual reach.
-                    else if (distance > MELEE_ATTACK_RANGE) retreating = false;
+                    else if (distance > MELEE_ATTACK_RANGE || world.isRangedThreat(target)) retreating = false;
                     if (striker.target?.id !== target.id) {
                         await restoreCombatWeapon();
                         if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
