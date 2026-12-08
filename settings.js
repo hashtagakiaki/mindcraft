@@ -49,6 +49,7 @@ const settings = {
     "generated_code_fail_on_false": [], // selected SDK skill booleans that throw only inside generated code
     "navigation_stall_timeout_ms": 8000,
     "navigation_check_interval_ms": 250,
+    "navigation_goal_progress_timeout_ms": 90000, // a static navigation ends after this long without getting closer to its goal
     "allow_vision": false, // allows vision model to interpret screenshots as inputs
     "blocked_actions" : ["!checkBlueprint", "!checkBlueprintLevel", "!getBlueprint", "!getBlueprintLevel"] , // commands to disable and remove from command docs; this is not an SDK or raw bot operation policy
     "code_timeout_mins": -1, // minutes code is allowed to run. -1 for no timeout

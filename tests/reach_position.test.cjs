@@ -339,28 +339,69 @@ async function main() {
       assert.equal(dugThrough.routeDigging?.blocks, digOnlyRoute.testState.edits.filter(edit => edit.kind === 'server_dig').length, JSON.stringify(dugThrough))
       assert.deepEqual(dugThrough.routeDigging.slowBlocks, [], 'fast dirt digs count without being listed as slow')
 
-      // qa cooked-mutton (2026-11-28): bare-hand stone tunnels spent the 180-second budget, and the
-      // result named no digging, so the model blamed the search and repeated the move. Each dig here
-      // advances the clock by 200 s.
+      // qa cooked-mutton (2026-11-28): bare-hand stone tunnels spent the navigation's time without
+      // getting closer, and the result named no digging, so the model blamed the search and repeated
+      // the move. Each dig here advances the clock by 200 s, past the 90 s goal-progress deadline.
       const stoneWall = wall.map(block => ({ ...block, name: 'stone' }))
       const slowDigs = async (inventory, run) => {
         const bot = makeBot({ wall: stoneWall, scaffoldInventory: inventory })
         const realNow = Date.now
         let offset = 0
         const dig = bot.dig
-        bot.dig = async block => { offset += 200_000; return dig(block) }
+        // Navigation checks run before and during the dig, so the walk up to the wall is goal progress
+        // and the deadline is judged while the bot digs in place.
+        const checks = () => new Promise(resolve => setTimeout(resolve, 150))
+        bot.dig = async block => { await checks(); offset += 200_000; await checks(); return dig(block) }
         Date.now = () => realNow() + offset
         try { return await run(bot) } finally { Date.now = realNow }
       }
       const bareHand = await slowDigs({}, bot => createNativeSdk({ bot, skills }).skills.goToPosition({ position: { x: 6.5, y: 64, z: 0.5 } }))
-      assert.equal(bareHand.code, 'search_limit', JSON.stringify(bareHand))
-      assert.match(bareHand.reason, /^Navigation exceeded its 180-second budget\. Digging 1 route block took 200 of 200 s: stone took 200 s per block with no pickaxe in inventory\.$/, bareHand.reason)
+      assert.equal(bareHand.code, 'no_progress', JSON.stringify(bareHand))
+      assert.equal(bareHand.diagnostics.lastSearch.deadline, 'goal_progress', JSON.stringify(bareHand))
+      assert.match(bareHand.reason, /^The goal came no closer for 90 s\. Digging 1 route block took 200 of 200 s: stone took 200 s per block with no pickaxe in inventory\.$/, bareHand.reason)
       assert.equal(bareHand.routeDigging.blocks, 1)
       assert.ok(bareHand.routeDigging.digMs >= 200_000, JSON.stringify(bareHand.routeDigging))
       assert.deepEqual(bareHand.routeDigging.slowBlocks.map(({ msPerBlock, ...kind }) => kind), [{ block: 'stone', count: 1, missingTool: 'pickaxe' }])
       const carried = await slowDigs({ wooden_pickaxe: 1 }, bot => createNativeSdk({ bot, skills }).skills.goToPosition({ position: { x: 6.5, y: 64, z: 0.5 } }))
       assert.match(carried.reason, /stone took 200 s per block\.$/, 'a carried pickaxe is not reported missing')
       assert.equal(carried.routeDigging.slowBlocks[0].missingTool, undefined)
+
+      // Goal progress, not elapsed time, ends a static navigation. Each route node here advances the
+      // clock by 40 s; the navigation checks run after the bot reaches the node.
+      const walkRoute = async ({ status, nodes, goal }) => {
+        const bot = makeBot()
+        const realNow = Date.now
+        let offset = 0
+        Date.now = () => realNow() + offset
+        bot.pathfinder.goto = async function (target) {
+          this.goal = target
+          // Cell centres, so a position matches only its own node.
+          bot.emit('path_update', { status, path: nodes.map(([x, y, z]) => ({ x: x + 0.5, y, z: z + 0.5 })) })
+          for (const [x, y, z] of nodes) {
+            if (this.goal !== target) break
+            bot.entity.position = new Vec3(x + 0.5, y, z + 0.5)
+            await delay(100)
+            offset += 40_000
+          }
+          while (this.goal === target && !target.isEnd(bot.entity.position.floored())) await delay(10)
+          if (this.goal !== target) throw Object.assign(new Error('Goal changed'), { name: 'GoalChanged' })
+          bot.emit('goal_reached', target)
+        }
+        try { return await skills.goToGoal(bot, goal) } finally { Date.now = realNow }
+      }
+      // A complete route that first leads away from the goal: 13 nodes, 520 s, never closer until the end.
+      const detour = [[0, 64, 1], [0, 64, 2], [0, 64, 3], [0, 64, 4], [0, 64, 5], [0, 64, 6], [1, 64, 6], [2, 64, 6],
+        [3, 64, 6], [3, 64, 5], [3, 64, 4], [3, 64, 3], [3, 64, 2]]
+      assert.equal(await walkRoute({ status: 'success', nodes: detour, goal: new pathfinder.goals.GoalBlock(3, 64, 2) }), true,
+        'a complete route continues past the old 180 s budget while it reaches new nodes')
+      // Walking an unfinished route away from the goal is not goal progress.
+      await assert.rejects(walkRoute({ status: 'timeout', nodes: detour.slice(0, 6), goal: new pathfinder.goals.GoalBlock(0, 64, -6) }),
+        error => error.navigation?.code === 'no_progress' && error.navigation?.deadline === 'goal_progress',
+        'an unfinished route that never gets closer ends at the goal-progress deadline')
+      // An unfinished route that keeps getting closer has no time limit.
+      const approach = Array.from({ length: 8 }, (_, index) => [0, 64, -index - 1])
+      assert.equal(await walkRoute({ status: 'timeout', nodes: approach, goal: new pathfinder.goals.GoalBlock(0, 64, -8) }), true,
+        'a route that keeps getting closer continues for 320 s')
 
       // Bedrock reaches down to the world floor so no route can tunnel under it.
       const bedrockBelowWall = []

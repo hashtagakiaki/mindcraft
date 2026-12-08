@@ -427,6 +427,21 @@ async function testNavigation(root) {
   const timedOut = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 1 })
   assert.equal(timedOut.status, 'not_found')
   assert.equal(timedOut.code, 'timeout')
+  // The exploration's budget also ends the step it is in; a step used to run to its own limits.
+  Object.assign(runtimeSettings, { navigation_stall_timeout_ms: 60_000 })
+  bot.pathfinder.setGoal = goal => { bot.pathfinder.goal = goal }
+  bot.pathfinder.goto = async goal => {
+    bot.pathfinder.goal = goal
+    while (bot.pathfinder.goal === goal) await delay(5)
+    throw Object.assign(new Error('Goal changed'), { name: 'GoalChanged' })
+  }
+  const boundedAt = Date.now()
+  const bounded = await skills.exploreUntilBlock(bot, { blockTypes: ['bell'], timeoutMs: 200 })
+  assert.deepEqual([bounded.status, bounded.code], ['not_found', 'timeout'], JSON.stringify(bounded))
+  assert.equal(bounded.lastStepFailure?.navigation?.deadline, 'caller_budget', JSON.stringify(bounded))
+  assert.ok(Date.now() - boundedAt < 2000, 'a hanging step ends with the exploration budget')
+  Object.assign(runtimeSettings, { navigation_stall_timeout_ms: 20 })
+  delete bot.pathfinder.setGoal
   bot = makeBot()
   bot.navigation.blocks = []
   bot.entity.position = { ...movablePosition(0, 0), y: -30 }
