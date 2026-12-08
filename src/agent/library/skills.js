@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import settings from "../../../settings.js";
 import craftingSync from "./crafting_sync.js";
+import { NavigationProgress } from './navigation_progress.js';
 import { entitiesInCell, placeBlockOriented } from './block_placement.js';
 import { resolveBlockInteraction, makeBlockInteractionGoal, interactionFaceVector, interactionEye } from './block_interaction.js';
 import { trackSkill, reportSkillOutcome, skillFailure, recordConfirmation, recordUncertainty, recordOwnedWait, beginOwnedWait, markOwnedWaitProgress, finishOwnedWait, operationContext, operationCallContext, withSkillPhase, registerOwnedPromise, withNativeNavigationEditScope, nativeNavigationEditScopeActive } from './operation_context.js';
@@ -1405,10 +1406,14 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
         const onEnd = () => { targetLost = true; };
         // Progress is a target taking damage or dying, or the nearest target
         // getting meaningfully closer; a swing alone can miss or be out of reach.
-        let progressAt = Date.now();
-        let closestDistance = null;
+        // The navigation record exists once the fight's navigation starts.
+        let progress = null;
+        let combatDeadline = null;
         let lastPath = null;
-        const noteProgress = () => { progressAt = Date.now(); closestDistance = null; };
+        const noteProgress = () => {
+            progress?.note('target_hurt');
+            progress?.forget('target_distance');
+        };
         const onHurt = hurt => { if (observed.has(hurt?.id)) noteProgress(); };
         const onPath = result => {
             const end = Array.isArray(result?.path) ? result.path.at(-1) : null;
@@ -1431,9 +1436,11 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
         const unregisterScaffoldRestore = registerNavigationScaffoldSettledCallback(bot, () => restoreCombatWeapon(false));
         try {
             continuous.run = async hazardWatch => {
+                progress = hazardWatch.progress;
+                combatDeadline = progress.deadline('combat', COMBAT_NO_PROGRESS_MS, ['target_hurt', 'target_distance', 'hazard_recovered']);
                 while (!isActionCancelled(bot, combatOwner) && !died && !targetLost) {
-                    // Hazard recovery takes the bot away from the fight; measure progress afresh.
-                    if (await hazardWatch.resume()) noteProgress();
+                    // Hazard recovery takes the bot away from the fight; measure the distance afresh.
+                    if (await hazardWatch.resume()) progress.forget('target_distance');
                     if (isActionCancelled(bot, combatOwner) || died || targetLost) return false;
                     // Admission radius selects new threats; an engaged enemy
                     // can leave that radius during knockback or a retreat. An
@@ -1459,11 +1466,9 @@ async function fightEntity(bot, entity, kill, collectDrops, range=24, defend=fal
                     const target = targets[0];
                     const now = Date.now();
                     const distance = bot.entity.position.distanceTo(target.position);
-                    if (closestDistance == null || distance <= closestDistance - COMBAT_CLOSING_PROGRESS) {
-                        closestDistance = distance;
-                        progressAt = now;
-                    } else if (now - progressAt >= COMBAT_NO_PROGRESS_MS) {
-                        return combatNoProgress(bot, target, distance, closestDistance, lastPath);
+                    if (!progress.closer('target_distance', distance, COMBAT_CLOSING_PROGRESS, { first: true })
+                        && combatDeadline.expired(now)) {
+                        return combatNoProgress(bot, target, distance, progress.bestOf('target_distance'), lastPath);
                     }
                     const fusing = targets.filter(candidate => candidate.name === 'creeper' && creeperFusing(candidate, now));
                     if (fusing.length) {
@@ -3120,6 +3125,9 @@ function navigationRecovery(bot) {
     const owner = operationContext() ?? getActionContext(bot);
     const generation = (navigationGenerations.get(bot) ?? 0) + 1;
     navigationGenerations.set(bot, generation);
+    const progress = new NavigationProgress();
+    // Scaffold cells the server has not confirmed, shared by every segment of this navigation.
+    const unconfirmed = new Map();
     let pending = null;
     const invalidate = () => {
         if (navigationGenerations.get(bot) !== generation) return;
@@ -3134,17 +3142,30 @@ function navigationRecovery(bot) {
     owner?.signal?.addEventListener('abort', invalidate, { once: true });
     return {
         active,
+        progress,
+        // A scaffold the server did not confirm is retried once by searching again; the same cell
+        // unconfirmed twice ends the navigation.
+        retryUnconfirmedScaffold(error) {
+            const key = reachPositionBlockKey(error.position);
+            if (unconfirmed.has(key)) throw navigationFailure('no_progress', `Scaffold at ${key} remains unconfirmed.`);
+            unconfirmed.set(key, error.position);
+        },
+        blockedByUnconfirmedScaffold() {
+            return hasUnconfirmedNavigationCell(bot, unconfirmed);
+        },
         async run(goal, movements, hazard = null, restore = async () => {}) {
             active();
             if (pending) return pending;
             pending = (async () => {
+                let recovered;
                 try {
-                    if (hazard) await recoverInterruptedNavigation(bot, goal, movements, hazard);
-                    else await escapeHazard(bot, movements, goal);
+                    recovered = hazard ? await recoverInterruptedNavigation(bot, goal, movements, hazard)
+                        : await escapeHazard(bot, movements, goal);
                 } catch (error) {
                     active();
                     throw error;
                 }
+                if (hazard || recovered) progress.note('hazard_recovered');
                 active();
                 try { await restore(); }
                 catch (error) { active(); throw error; }
@@ -3165,7 +3186,6 @@ function watchDynamicNavigation(bot, movements, recovery, suspend = () => {}, re
     let ownedGoal;
     let interrupted;
     let editError;
-    const unconfirmed = new Map();
     const stop = () => {
         if (bot.pathfinder.goal === ownedGoal) bot.pathfinder.setGoal(null);
     };
@@ -3187,7 +3207,7 @@ function watchDynamicNavigation(bot, movements, recovery, suspend = () => {}, re
         stop();
     };
     const onPath = result => {
-        if (bot.pathfinder.goal !== ownedGoal || !hasUnconfirmedNavigationCell(bot, unconfirmed) || result.status !== 'noPath') return;
+        if (bot.pathfinder.goal !== ownedGoal || !recovery.blockedByUnconfirmedScaffold() || result.status !== 'noPath') return;
         editError = navigationFailure('no_progress', 'The route cannot proceed around an unconfirmed scaffold.');
         stop();
     };
@@ -3196,6 +3216,7 @@ function watchDynamicNavigation(bot, movements, recovery, suspend = () => {}, re
     owner?.signal?.addEventListener('abort', stop, { once: true });
     return {
         setGoal,
+        progress: recovery.progress,
         recover: (goal, hazard = null) => recovery.run(goal, movements, hazard),
         async resume() {
             recovery.active();
@@ -3203,9 +3224,7 @@ function watchDynamicNavigation(bot, movements, recovery, suspend = () => {}, re
                 const error = editError;
                 editError = null;
                 if (!isNavigationScaffoldUnconfirmed(error)) throw error;
-                const key = reachPositionBlockKey(error.position);
-                if (unconfirmed.has(key)) throw navigationFailure('no_progress', `Scaffold at ${key} remains unconfirmed.`);
-                unconfirmed.set(key, error.position);
+                recovery.retryUnconfirmedScaffold(error);
                 setGoal(ownedGoal);
                 return true;
             }
@@ -3312,9 +3331,8 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
     };
     let movements = routeMovementsFor(positionRoute?.policy);
     const ownedMovements = new Set([movements]);
+    const { progress } = recovery;
     const attempts = new Map();
-    const unconfirmed = new Map();
-    let hazardBest = null;
     let hazardRepeats = 0;
     const recover = async hazard => {
         const kind = observedHazard(bot);
@@ -3371,7 +3389,7 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                         if (loaded) continue;
                     }
                     const targetBlocker = positionRoute.interaction ? null : reachPositionTargetBlocker(bot, positionRoute.target, movements);
-                    const unconfirmedBlocks = hasUnconfirmedNavigationCell(bot, unconfirmed);
+                    const unconfirmedBlocks = recovery.blockedByUnconfirmedScaffold();
                     if (!budgetOut || targetBlocker || unconfirmedBlocks) {
                         // An exhausted search proves no route only when no cost cap cut it short.
                         const code = unconfirmedBlocks ? 'no_progress' : targetBlocker?.code ??
@@ -3395,14 +3413,13 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                 }
             }
             try {
-                await runNavigationSegment(bot, checkpoint, movements, { explicit, active });
+                await runNavigationSegment(bot, checkpoint, movements, { explicit, active, progress });
             } catch (error) {
                 active();
                 if (error.name === 'NavigationHazardError') {
                     // A route into a submerged target re-enters the hazard after every egress; without
                     // getting closer this looped until the 180 s budget (mindcraft-qa, 46 interruptions).
-                    const distance = goal.heuristic(navigationGoalPosition(bot));
-                    if (hazardBest == null || distance <= hazardBest - 1) { hazardBest = distance; hazardRepeats = 0; }
+                    if (progress.closer('hazard_goal', goal.heuristic(navigationGoalPosition(bot)), 1, { first: true })) hazardRepeats = 0;
                     else if (++hazardRepeats >= REACH_POSITION_NO_PROGRESS_LIMIT) {
                         throw navigationFailure('no_progress', `The route kept entering ${error.navigation?.hazard?.kind ?? 'a hazard'} without getting closer to the goal.`,
                             { ...error.navigation, hazardInterruptions: hazardRepeats + 1 });
@@ -3411,12 +3428,10 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
                     continue;
                 }
                 if (isNavigationScaffoldUnconfirmed(error)) {
-                    const key = reachPositionBlockKey(error.position);
-                    if (unconfirmed.has(key)) throw navigationFailure('no_progress', `Scaffold at ${key} remains unconfirmed.`);
-                    unconfirmed.set(key, error.position);
+                    recovery.retryUnconfirmedScaffold(error);
                     continue;
                 }
-                if (hasUnconfirmedNavigationCell(bot, unconfirmed) && error.navigation?.code === 'route_not_found') {
+                if (recovery.blockedByUnconfirmedScaffold() && error.navigation?.code === 'route_not_found') {
                     throw navigationFailure('no_progress', 'The route cannot proceed around an unconfirmed scaffold.', error.navigation);
                 }
                 throw error;
@@ -3454,14 +3469,15 @@ async function runStaticNavigation(bot, goal, movementOverride, positionRoute, r
 // A hazard egress asks for its emergency edit policy and search time here. The caller's movements
 // and search time come back only after `confirm` has judged the egress, because installing
 // movements clears the held swim input that the judgement reads.
-async function runNavigationSegment(bot, goal, final_movements, { explicit = true, active = null, emergency = null } = {}) {
+async function runNavigationSegment(bot, goal, final_movements, { explicit = true, active = null, emergency = null,
+    progress = new NavigationProgress() } = {}) {
     if (emergency) {
         const previousMovements = bot.pathfinder.movements;
         const previousTimeout = bot.pathfinder.thinkTimeout;
         bot.pathfinder.thinkTimeout = emergency.thinkTimeoutMs;
         try {
             await withEmergencyNavigation(bot, emergency.policy,
-                () => runNavigationSegment(bot, goal, final_movements, { explicit, active }));
+                () => runNavigationSegment(bot, goal, final_movements, { explicit, active, progress }));
             return emergency.confirm();
         } finally {
             bot.pathfinder.thinkTimeout = previousTimeout;
@@ -3510,8 +3526,14 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         progressCount: 0,
     });
     let timeoutHandle;
-    let bestGoalDistance;
-    let lastProgressAt;
+    // This segment's progress kinds in the navigation's record: the segment goal getting
+    // closer, a route node reached for the first time, and a first edit at a cell.
+    const segmentGoal = `${navigationRouteId}:goal`;
+    const segmentNode = `${navigationRouteId}:node`;
+    const segmentEdit = `${navigationRouteId}:edit`;
+    progress.note(`${navigationRouteId}:start`);
+    const stall = progress.deadline('stall', navigationStallTimeoutMs,
+        [`${navigationRouteId}:start`, segmentGoal, segmentNode, segmentEdit]);
     let stallError = null;
     // Set when the eyes stay under water while the air supply falls.
     let hazardStop = null;
@@ -3521,21 +3543,16 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
     let lastPathUpdate = null;
     let lastPathRecordAt = 0;
     let lastRecordedStatus = null;
-    const seenRouteSegments = new Set();
     // A route edit renews the stall clock only at a block not edited before in
     // this call; pathfinder can place and dig the same block indefinitely.
-    const editedPositions = new Set();
     // Set by a repeated edit: pending edits stop pausing the stall clock until real progress.
     let repeatedEditSinceProgress = false;
     const firstEditAt = (kind, position) => {
         if (!position || ![position.x, position.y, position.z].every(Number.isFinite)) return false;
         const key = `${kind}:${Math.floor(position.x)},${Math.floor(position.y)},${Math.floor(position.z)}`;
-        if (editedPositions.has(key)) {
-            repeatedEditSinceProgress = true;
-            return false;
-        }
-        editedPositions.add(key);
-        return true;
+        if (progress.firstVisit(segmentEdit, key)) return true;
+        repeatedEditSinceProgress = true;
+        return false;
     };
     let activeRouteNodes = [];
     // The pathfinder shifts this array in place as nodes are reached.
@@ -3614,9 +3631,8 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         const position = bot.entity.position;
         for (const node of activeRouteNodes) {
             if (Math.abs(position.x - node.x) > 0.5 || Math.abs(position.z - node.z) > 0.5 || Math.abs(position.y - node.y) >= 1) continue;
-            const key = positionKey(node);
-            if (seenRouteSegments.has(key)) continue;
-            seenRouteSegments.add(key);
+            if (!progress.firstVisit(segmentNode, positionKey(node))) continue;
+            progress.note(segmentNode);
             markOwnedWaitProgress(navigationWait);
             return true;
         }
@@ -3634,10 +3650,9 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         if (swimming) bot.setControlState('jump', true);
     };
     try {
-        bestGoalDistance = goal.heuristic(navigationGoalPosition(bot));
-        seenRouteSegments.add(positionKey(bot.entity.position.floored()));
-        lastProgressAt = Date.now();
-        let lastStallTickAt = lastProgressAt;
+        progress.closer(segmentGoal, goal.heuristic(navigationGoalPosition(bot)), 0.5);
+        progress.firstVisit(segmentNode, positionKey(bot.entity.position.floored()));
+        let lastStallTickAt = Date.now();
         bot.on?.('path_update', onPathUpdate);
         bot.on?.('path_reset', onPathReset);
         bot.on?.('path_search_started', onSearchStarted);
@@ -3692,32 +3707,29 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
             const tickAt = Date.now();
             if (!repeatedEditSinceProgress && (navigationScaffoldPlacementPending(bot)
                 || miningDeadline != null && tickAt <= miningDeadline || bot.pathfinder.isSearching?.()))
-                lastProgressAt = Math.min(tickAt, lastProgressAt + tickAt - lastStallTickAt);
+                stall.pause(tickAt - lastStallTickAt, tickAt);
             lastStallTickAt = tickAt;
             if (digProgressPending) {
                 digProgressPending = false;
                 repeatedEditSinceProgress = false;
-                lastProgressAt = Date.now();
+                progress.note(segmentEdit);
                 earlyReplanArmed = true;
                 markOwnedWaitProgress(navigationWait);
             }
-            if (currentGoalDistance <= bestGoalDistance - 0.5) {
-                bestGoalDistance = currentGoalDistance;
+            if (progress.closer(segmentGoal, currentGoalDistance, 0.5)) {
                 repeatedEditSinceProgress = false;
-                lastProgressAt = Date.now();
                 earlyReplanArmed = true;
-                // The action stall watchdog only sees owned-wait progress.
+                // Owned-wait progress is reported in the wait diagnostics.
                 markOwnedWaitProgress(navigationWait);
             } else if (routeSegmentAdvanced()) {
-                lastProgressAt = Date.now();
                 earlyReplanArmed = true;
-            } else if (!stallError && Date.now() - lastProgressAt >= navigationStallTimeoutMs) {
+            } else if (!stallError && stall.expired()) {
                 stallError = new Error(`Navigation made no goal or new route-segment progress for ${navigationStallTimeoutMs}ms.`);
                 stallError.name = 'NavigationStallTimeoutError';
                 stallError.navigation = {
                     code: 'no_progress', phase: 'movement', lastPathUpdate,
                     position: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z },
-                    stallTimeoutMs: navigationStallTimeoutMs, visitedRouteSegments: seenRouteSegments.size, earlyReplans,
+                    stallTimeoutMs: navigationStallTimeoutMs, visitedRouteSegments: progress.visits(segmentNode), earlyReplans,
                     surroundings: stallSurroundings(bot),
                     observedAt: new Date().toISOString(),
                 };
@@ -3773,7 +3785,7 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
         }
         recordNavigationArrival(bot);
         recordNavigationDiagnostic(bot, 'navigation_route_arrived', { routeId: navigationRouteId,
-            elapsedMs: Date.now() - Date.parse(navigationStartedAt), visitedRouteSegments: seenRouteSegments.size, earlyReplans,
+            elapsedMs: Date.now() - Date.parse(navigationStartedAt), visitedRouteSegments: progress.visits(segmentNode), earlyReplans,
             finalPosition: { x: bot.entity.position.x, y: bot.entity.position.y, z: bot.entity.position.z },
             lastPathUpdate });
         return true;
@@ -3782,7 +3794,7 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
             routeId: navigationRouteId, elapsedMs: Date.now() - Date.parse(navigationStartedAt),
             cancelled: owner?.signal.aborted === true, errorName: err?.name ?? 'Error',
             error: String(err?.message ?? err).slice(0, 2000), lastPathUpdate,
-            visitedRouteSegments: seenRouteSegments.size });
+            visitedRouteSegments: progress.visits(segmentNode) });
         // we need to catch so we can clean up the door check interval, then rethrow the error
         throw err;
     } finally {
@@ -3805,11 +3817,11 @@ async function runNavigationSegment(bot, goal, final_movements, { explicit = tru
             startedAt: navigationWaitStartedAt, endedAt: new Date().toISOString(),
             timeoutMs: navigationStallTimeoutMs,
             outcome: stallError ? 'stalled' : owner?.signal.aborted ? 'cancelled' : navigationError ? 'error' : 'settled',
-            visitedRouteSegments: seenRouteSegments.size,
+            visitedRouteSegments: progress.visits(segmentNode),
         });
         recordNavigationDiagnostic(bot, 'navigation_route_settled', { routeId: navigationRouteId,
             outcome: stallError ? 'stalled' : owner?.signal.aborted ? 'cancelled' : navigationError ? 'error' : 'settled',
-            visitedRouteSegments: seenRouteSegments.size, lastPathUpdate });
+            visitedRouteSegments: progress.visits(segmentNode), lastPathUpdate });
     }
 }
 
@@ -5039,9 +5051,10 @@ export async function avoidEnemies(bot, distance=16) {
         const owner = operationContext() ?? getActionContext(bot);
         let key = null;
         let pathFailure = null;
-        let bestClearance = -Infinity;
-        let progressAt = Date.now();
-        let deadline = Date.now() + 30_000;
+        const { progress } = hazardWatch;
+        // Time spent recovering from a hazard does not count against the retreat.
+        const retreatLimit = progress.deadline('retreat', 30_000);
+        const clearanceStall = progress.deadline('retreat_clearance', 5_000, ['clearance', 'hazard_recovered']);
         const onPath = result => {
             if (['noPath', 'timeout'].includes(result?.status)) pathFailure = result.status;
         };
@@ -5051,8 +5064,7 @@ export async function avoidEnemies(bot, distance=16) {
                 const beforeRecovery = Date.now();
                 if (await hazardWatch.resume()) {
                     pathFailure = null;
-                    progressAt = Date.now();
-                    deadline += progressAt - beforeRecovery;
+                    retreatLimit.pause(Date.now() - beforeRecovery);
                 }
                 if (isActionCancelled(bot, owner)) return false;
                 const enemies = await world.getNearbyThreats(bot, distance);
@@ -5062,12 +5074,9 @@ export async function avoidEnemies(bot, distance=16) {
                     return true;
                 }
                 const clearance = Math.min(...enemies.map(enemy => bot.entity.position.distanceTo(enemy.position)));
-                if (clearance > bestClearance + 0.5) {
-                    bestClearance = clearance;
-                    progressAt = Date.now();
-                }
-                if (pathFailure || Date.now() >= deadline || Date.now() - progressAt >= 5_000) {
-                    return failSkill(bot, 'retreat_stopped', `Retreat stopped: ${pathFailure ?? (Date.now() >= deadline ? 'time limit' : 'no distance progress')}.`);
+                progress.closer('clearance', -clearance, 0.5, { first: true });
+                if (pathFailure || retreatLimit.expired() || clearanceStall.expired()) {
+                    return failSkill(bot, 'retreat_stopped', `Retreat stopped: ${pathFailure ?? (retreatLimit.expired() ? 'time limit' : 'no distance progress')}.`);
                 }
                 const nextKey = enemies.map(enemy => `${enemy.id}:${Math.floor(enemy.position.x)},${Math.floor(enemy.position.y)},${Math.floor(enemy.position.z)}`).sort().join(';');
                 if (nextKey !== key) {
