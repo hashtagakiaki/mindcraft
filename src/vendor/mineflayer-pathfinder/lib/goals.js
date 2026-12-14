@@ -204,7 +204,7 @@ class GoalLookAtBlock extends Goal {
 
   requiresTerrainEdit (movements, deadline) {
     // A target enclosed on all six faces cannot be seen from any walking
-    // position. The sight check in isEnd stops at any full-cube shape, so
+    // position. The interaction sight check stops at any full-cube shape, so
     // leaves and glass enclose too; unknown or non-cubic blocks do not.
     for (const [x, y, z] of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
       if (performance.now() >= deadline) return false
@@ -216,16 +216,8 @@ class GoalLookAtBlock extends Goal {
     return true
   }
 
-  // `route` is the search node whose path leads to `node`; blocks that path
-  // breaks no longer occlude the target.
-  isEnd (node, route = null) {
-    // Prefilter from the eyes to the block centre; the raycast below enforces the exact reach.
-    // Upstream measured from the feet to a point entityHeight above the block, so a log three
-    // blocks overhead looked out of reach and collectBlock searched for a path until timeout.
-    const ex = node.x + 0.5 - (this.pos.x + 0.5)
-    const ey = node.y + this.entityHeight - (this.pos.y + 0.5)
-    const ez = node.z + 0.5 - (this.pos.z + 0.5)
-    if (Math.sqrt(ex * ex + ey * ey + ez * ez) > this.reach + Math.sqrt(3) / 2) return false
+  isEnd (node) {
+    if (node.distanceTo(this.pos.offset(0, this.entityHeight, 0)) > this.reach) return false
     // Check faces that could be seen from the current position. If the delta is smaller then 0.5 that means the bot cam most likely not see the face as the block is 1 block thick
     // this could be false for blocks that have a smaller bounding box then 1x1x1
     const dx = node.x - (this.pos.x + 0.5)
@@ -237,21 +229,6 @@ class GoalLookAtBlock extends Goal {
       x: Math.sign(Math.abs(dx) > 0.5 ? dx : 0),
       z: Math.sign(Math.abs(dz) > 0.5 ? dz : 0)
     }
-    // autonomy fork: a route that digs through leaves to see a log ends where
-    // the log becomes visible. Without its planned breaks, a search through an
-    // opaque canopy recognized no end and ran out of time (white-bed oak, 2026-12-04).
-    const broken = new Set()
-    for (let cursor = route; cursor; cursor = cursor.parent) {
-      for (const block of cursor.data.toBreak) broken.add(`${block.x},${block.y},${block.z}`)
-    }
-    const matcher = broken.size === 0 ? null : (block, iter) => {
-      if (broken.has(`${block.position.x},${block.position.y},${block.position.z}`)) return false
-      const intersect = iter.intersect(block.shapes, block.position)
-      if (!intersect) return false
-      block.face = intersect.face
-      block.intersect = intersect.pos
-      return true
-    }
     const validFaces = []
     for (const i in visibleFaces) {
       if (!visibleFaces[i]) {
@@ -260,7 +237,7 @@ class GoalLookAtBlock extends Goal {
       }
       const targetPos = new Vec3(this.pos.x, this.pos.y, this.pos.z).offset(0.5 + (i === 'x' ? visibleFaces[i] * 0.5 : 0), 0.5 + (i === 'y' ? visibleFaces[i] * 0.5 : 0), 0.5 + (i === 'z' ? visibleFaces[i] * 0.5 : 0))
       const startPos = new Vec3(node.x + 0.5, node.y + this.entityHeight, node.z + 0.5)
-      const rayPos = this.world.raycast(startPos, targetPos.clone().subtract(startPos).normalize(), this.reach, matcher)?.position
+      const rayPos = this.world.raycast(startPos, targetPos.clone().subtract(startPos).normalize(), this.reach)?.position
       if (rayPos && rayPos.x === this.pos.x && rayPos.y === this.pos.y && rayPos.z === this.pos.z) {
         validFaces.push({
           face: rayPos.face,

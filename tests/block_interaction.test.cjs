@@ -172,6 +172,30 @@ async function main() {
       assert.equal(goal.isEnd(new Vec3(-3,target.y,-3)),true,'the next node reaches from anywhere in the arrival window')
     }
 
+    {
+      // Tunnel collectBlock (2026-12-14 manual play): the head block above the next stone was still
+      // dirt, and the upstream look-at goal took the adjacent cell on the +x side for one that sees
+      // no face, so every stone was mined after stepping back a block. Both sides see the side face.
+      const bot=scene({name:'stone',obstruction:false})
+      bot.put(target.offset(0,1,0),'dirt')
+      const goal=helper.makeBlockInteractionGoal(bot,target)
+      for(const dx of [1,-1]) assert.equal(goal.isEnd(target.offset(dx,0,0)),true,`the adjacent cell at dx=${dx} sees the side face`)
+      assert.equal(goal.isEnd(target.offset(2,0,0)),true,'a farther cell still reaches it')
+    }
+
+    {
+      // A route that breaks the leaves around a log sees it from where it stands (white-bed oak, 2026-12-04).
+      const bot=scene({name:'oak_log',obstruction:false})
+      for(const [x,y,z] of [[1,0,0],[-1,0,0],[0,1,0],[0,-1,0],[0,0,1],[0,0,-1],[1,1,0]]) bot.put(target.offset(x,y,z),'oak_leaves')
+      const goal=helper.makeBlockInteractionGoal(bot,target)
+      const stand=target.offset(2,0,0)
+      const route=(...cells)=>({ data:{toBreak:[]}, parent:{ data:{toBreak:cells.map(([x,y,z])=>target.offset(x,y,z))}, parent:null } })
+      assert.equal(goal.isEnd(stand),false,'the current leaves hide the log')
+      assert.equal(goal.isEnd(stand,route([1,0,0],[1,1,0])),true,'the route clears its own line of sight')
+      assert.equal(goal.isEnd(stand,route([1,1,0])),false,'leaves the route keeps still hide the log')
+      assert.equal(bot.blockAt(target.offset(1,0,0)).name,'oak_leaves','planned breaks do not change the observed world')
+    }
+
     // Replay the seven terrain failures relative to this fixture's target.
     // Native's old center-distance check rejects these reachable surfaces.
     const terrainFeet = [

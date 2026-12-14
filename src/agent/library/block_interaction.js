@@ -31,6 +31,10 @@ function samePosition(a, b) {
     return a && b && a.x === b.x && a.y === b.y && a.z === b.z;
 }
 
+function cellKey(p) {
+    return `${p.x},${p.y},${p.z}`;
+}
+
 function shapesFor(block) {
     if (block.shapes?.length) return block.shapes;
     // Native digging also accepts shapeless, diggable plants. Use a target-only
@@ -44,7 +48,7 @@ function outcome(status, reason, extra = {}) {
 
 // Use the installed world's ray iterator and shape intersections. WorldSync
 // otherwise skips unloaded cells, which must not be mistaken for visible air.
-function trace(bot, block, eye, direction, reach) {
+function trace(bot, block, eye, direction, reach, passable) {
     let unknown = false;
     const view = Object.create(bot.world);
     view.getBlock = p => {
@@ -55,6 +59,7 @@ function trace(bot, block, eye, direction, reach) {
     let hit;
     try {
         hit = bot.world.raycast.call(view, eye, direction, reach, (candidate, iterator) => {
+            if (passable?.has(cellKey(candidate.position)) && !samePosition(candidate.position, block.position)) return false;
             const shapes = samePosition(candidate.position, block.position) ? shapesFor(candidate) : candidate.shapes;
             const intersection = iterator.intersect(shapes ?? [], candidate.position);
             if (!intersection) return false;
@@ -74,7 +79,9 @@ function trace(bot, block, eye, direction, reach) {
         hit?.position ? { obstruction: { ...hit.position } } : {});
 }
 
-export function resolveBlockInteraction(bot, block, { eye = interactionEye(bot), reach = BLOCK_INTERACTION_REACH, direction = null } = {}) {
+// `passable` holds "x,y,z" cells that do not occlude the ray, such as blocks a
+// planned route breaks before it arrives.
+export function resolveBlockInteraction(bot, block, { eye = interactionEye(bot), reach = BLOCK_INTERACTION_REACH, direction = null, passable = null } = {}) {
     if (!block?.position || !bot.blockAt(block.position)) return outcome('unknown', 'Target is not loaded.');
     if (typeof bot.world?.raycast !== 'function') return outcome('unknown', 'World raycast is unavailable.');
     if (!Number.isFinite(reach) || reach <= 0) throw new RangeError('Interaction reach must be positive and finite.');
@@ -94,7 +101,7 @@ export function resolveBlockInteraction(bot, block, { eye = interactionEye(bot),
     }
     if (direction) {
         if (!direction.norm()) return outcome('unknown', 'Interaction view direction is unknown.');
-        return trace(bot, block, eye, direction.normalize(), reach);
+        return trace(bot, block, eye, direction.normalize(), reach, passable);
     }
     const faces = [];
     for (const shape of shapes) {
@@ -120,7 +127,7 @@ export function resolveBlockInteraction(bot, block, { eye = interactionEye(bot),
         const aim = block.position.offset(...coordinates);
         const delta = aim.minus(eye);
         if (!delta.norm()) continue;
-        const result = trace(bot, block, eye, delta.normalize(), reach);
+        const result = trace(bot, block, eye, delta.normalize(), reach, passable);
         if (result.status === 'ready') return result;
         if (result.status === 'unknown') unknown = result;
         else if (result.obstruction || !blocked) blocked = result;
@@ -134,16 +141,23 @@ const NODE_CENTRE_TOLERANCE = 0.175;
 export function makeBlockInteractionGoal(bot, position, { reach = BLOCK_INTERACTION_REACH } = {}) {
     const goal = new pf.goals.GoalLookAtBlock(position, bot.world, { reach,
         entityHeight: bot.entity.eyeHeight ?? STANDING_EYE_HEIGHT });
-    goal.isEnd = node => {
+    // `route` is the search node whose path leads to `node` (A* passes it); the
+    // blocks that path breaks do not occlude the target. Without them a log in
+    // leaves had no reachable end and the search timed out (white-bed oak, 2026-12-04).
+    goal.isEnd = (node, route = null) => {
         const eye = new Vec3(node.x + 0.5, node.y, node.z + 0.5).offset(0,
             bot.entity.eyeHeight ?? (bot.getControlState?.('sneak') ? SNEAK_EYE_HEIGHT : STANDING_EYE_HEIGHT), 0);
         const block = bot.blockAt(position);
-        if (resolveBlockInteraction(bot, block, { eye, reach }).status !== 'ready') return false;
+        let passable = null;
+        for (let cursor = route; cursor; cursor = cursor.parent) {
+            for (const broken of cursor.data?.toBreak ?? []) (passable ??= new Set()).add(cellKey(broken));
+        }
+        if (resolveBlockInteraction(bot, block, { eye, reach, passable }).status !== 'ready') return false;
         // The pathfinder calls a node reached within NODE_CENTRE_TOLERANCE of its centre, so also
         // require reach from the corner of that window farthest from the target. Judged from the
         // centre alone, a chest 4.45 blocks away was 4.66 from where the bot stopped.
         const away = new Vec3(Math.sign(node.x - position.x), 0, Math.sign(node.z - position.z)).scaled(NODE_CENTRE_TOLERANCE);
-        return resolveBlockInteraction(bot, block, { eye: eye.plus(away), reach }).status === 'ready';
+        return resolveBlockInteraction(bot, block, { eye: eye.plus(away), reach, passable }).status === 'ready';
     };
     return goal;
 }

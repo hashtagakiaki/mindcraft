@@ -1783,7 +1783,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 await trackNavigationSegment(bot, async () => {
                     await goToGoal(bot, block.name.endsWith('_ore') || mc.mustCollectManually(blockType)
                         ? new pf.goals.GoalNear(block.position.x, block.position.y, block.position.z, 2)
-                        : new pf.goals.GoalLookAtBlock(block.position, bot.world), movements);
+                        : makeBlockInteractionGoal(bot, block.position), movements);
                     await clearLineToBlock(bot, block);
                     // The target's state or the block itself may have changed during the approach.
                     const current = bot.blockAt(block.position);

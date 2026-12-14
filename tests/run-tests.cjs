@@ -98,11 +98,23 @@ async function write(root, relative, content) {
   await writeFile(target, content)
 }
 
+// These fixtures model sight through their world.js stub, not block shapes or a
+// world raycast. Keep the real resolver, and let an interaction goal count the
+// stub pathfinder's resolved goto as arrival, as its GoalLookAtBlock stub does.
+// block_interaction.test.cjs covers the goal against real shapes.
+async function writeStubbedSightBlockInteraction(root) {
+  await write(root, 'src/agent/library/block_interaction_impl.js', await readFile(path.join(repo, 'src/agent/library/block_interaction.js')))
+  await write(root, 'src/agent/library/block_interaction.js', `export * from './block_interaction_impl.js';
+import pf from '../../vendor/mineflayer-pathfinder/index.js';
+export function makeBlockInteractionGoal(bot, position, options = {}) { return new pf.goals.GoalLookAtBlock(position, bot.world, options); }
+`)
+}
+
 async function setupFarmFixture(root) {
   await write(root, 'package.json', '{"type":"module"}')
   await write(root, 'settings.js', 'export default { block_place_delay: 0 };')
   await write(root, 'src/agent/library/skills.js', await readFile(path.join(repo, 'src/agent/library/skills.js')))
-  await write(root, 'src/agent/library/block_interaction.js', await readFile(path.join(repo, 'src/agent/library/block_interaction.js')))
+  await writeStubbedSightBlockInteraction(root)
   await write(root, 'src/agent/library/block_placement.js', await readFile(path.join(repo, 'src/agent/library/block_placement.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/navigation_policy.js', await readFile(path.join(repo, 'src/agent/library/navigation_policy.js')))
@@ -165,7 +177,7 @@ async function setupNavigationFixture(root) {
   await symlink(path.join(moduleRoot(), 'mineflayer-pvp'), path.join(root, 'node_modules/mineflayer-pvp'))
   await write(root, 'settings.js', 'export default { block_place_delay: 0 };')
   await write(root, 'src/agent/library/skills.js', await readFile(path.join(repo, 'src/agent/library/skills.js')))
-  await write(root, 'src/agent/library/block_interaction.js', await readFile(path.join(repo, 'src/agent/library/block_interaction.js')))
+  await writeStubbedSightBlockInteraction(root)
   await write(root, 'src/agent/library/block_placement.js', await readFile(path.join(repo, 'src/agent/library/block_placement.js')))
   await write(root, 'src/agent/library/operation_context.js', await readFile(path.join(repo, 'src/agent/library/operation_context.js')))
   await write(root, 'src/agent/library/navigation_policy.js', await readFile(path.join(repo, 'src/agent/library/navigation_policy.js')))

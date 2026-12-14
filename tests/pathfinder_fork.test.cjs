@@ -355,24 +355,6 @@ function testRoutesDoNotDive () {
   assert.equal(route(unresolved).status, 'success', 'an authoritative observation can make the same cell usable again')
 }
 
-function testLookAtBlockReachIsMeasuredFromTheEyes () {
-  // obstacle-recovery qa run (2026-11-21): standing under the trunk at y=72, the log at y=75
-  // was rejected before its ray was cast, so collectBlock path-searched until timeout 5 times.
-  const { goals } = pathfinderFork('./index.js')
-  const target = new Vec3(787, 75, -123)
-  const world = { raycast: (from, direction, range) => {
-    for (let t = 0; t <= range; t += 0.05) {
-      const point = from.plus(direction.scaled(t)).floored()
-      if (point.equals(target)) return { position: point, face: 0 }
-    }
-    return null
-  } }
-  const goal = new goals.GoalLookAtBlock(target, world)
-  assert.equal(goal.isEnd(new Vec3(787, 72, -123)), true, 'a block three above the feet is within reach of the eyes')
-  assert.equal(goal.isEnd(new Vec3(787, 66, -123)), false, 'a block nine above the feet is out of reach')
-  assert.equal(goal.isEnd(new Vec3(787, 79, -123)), false, 'a block four below the feet is out of reach of the eyes')
-}
-
 function testFullStopDoesNotRecenterOverAir () {
   // obstacle-recovery qa runs (2026-11-21): sneaking mid-bridge at x=825.07, a path reset's
   // fullStop moved the bot to x=825.5 over the ravine three times.
@@ -636,32 +618,6 @@ function testEnclosedInteractionGoal () {
     block = candidate
     assert.equal(goal.requiresTerrainEdit(movements, Infinity), false)
   }
-}
-
-// A route that breaks the leaves around a log sees it from where it stands.
-function testLookAtBlockSeesThroughPlannedBreaks () {
-  const { goals } = pathfinderFork()
-  const target = new Vec3(0, 64, 0)
-  const leaves = new Set(['1,64,0', '1,65,0'])
-  const world = { raycast: (from, direction, range, matcher) => {
-    for (let t = 0; t <= range; t += 0.01) {
-      const position = from.plus(direction.scaled(t)).floored()
-      const key = `${position.x},${position.y},${position.z}`
-      if (!position.equals(target) && !leaves.has(key)) continue
-      const block = { position, shapes: [[0, 0, 0, 1, 1, 1]] }
-      const iter = { intersect: () => ({ face: 1, pos: position }) }
-      if (!matcher) return block
-      if (matcher(block, iter)) return block
-    }
-    return null
-  } }
-  const goal = new goals.GoalLookAtBlock(target, world)
-  const stand = new Vec3(1, 64, 0)
-  const route = { data: { toBreak: [] }, parent: { data: { toBreak: [new Vec3(1, 64, 0), new Vec3(1, 65, 0)] }, parent: null } }
-  assert.equal(goal.isEnd(stand), false, 'the current leaves hide the log')
-  assert.equal(goal.isEnd(stand, route), true, 'the route clears its own line of sight')
-  leaves.add('0,65,0')
-  assert.equal(goal.isEnd(stand, route), false, 'leaves the route keeps still hide the log')
 }
 
 // A cell whose head is a full cube cannot be stood in without editing.
@@ -1235,13 +1191,11 @@ async function main () {
   testWaterExitPredictionHoldsJump()
   testTrimKeepsMoveBeforeEditNode()
   testFullStopDoesNotRecenterOverAir()
-  testLookAtBlockReachIsMeasuredFromTheEyes()
   testRoutesDoNotDive()
   testDiagonalNeedsBothSides()
   testSearchPrefersWalkingDetour()
   testBudgetOutPrefersTheSoonerArrival()
   testEnclosedInteractionGoal()
-  testLookAtBlockSeesThroughPlannedBreaks()
   testHeadBlockedGoalCellNeedsEditing()
   testGoalRecheckedBeforeNextRouteEdit()
   testPillarSearchDoesNotExhaustTheGround()

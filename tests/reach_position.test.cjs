@@ -1312,6 +1312,32 @@ async function main() {
       assert.equal(clearedPlacement.block.name, 'dirt')
       assert.deepEqual(preparationOrder, ['prepare-start', 'prepare-end', 'action'])
 
+      // Clearance follows the player's 0.6-wide bounding box, not the column of its centre.
+      // A bridge placement leans over the target column with the feet on its top face
+      // (2026-12-14 manual play: every bridge block was placed mid-jump).
+      for (const [label, feet, expectJump] of [
+        ['standing on the top face over the target column', new Vec3(0.3, 65, 0.5), false],
+        ['a box edge inside the cell at feet height', new Vec3(1.2, 64, 0.5), true],
+        ['a box edge just outside the cell', new Vec3(1.31, 64, 0.5), false]
+      ]) {
+        const boxBot = makeBot()
+        const boxSupport = boxBot.blockAt(new Vec3(0, 63, 0))
+        const boxTarget = boxSupport.position.offset(0, 1, 0)
+        boxBot.entity.position = feet
+        boxBot.heldItem = boxBot.inventory.items().find(item => item.name === 'dirt')
+        let jumped = false
+        const setControl = boxBot.setControlState
+        boxBot.setControlState = (name, value) => {
+          if (name === 'jump' && value) jumped = true
+          return setControl(name, value)
+        }
+        await placeAndConfirmNavigationScaffold(boxBot, boxTarget, 'dirt', async () => {
+          if (expectJump) assert.ok(boxBot.entity.position.y >= boxTarget.y + 1.1, `${label}: placed after rising out of the cell`)
+          return boxBot.placeBlock(boxSupport, new Vec3(0, 1, 0))
+        })
+        assert.equal(jumped, expectJump, `${label}: jump ${expectJump ? 'clears the overlap' : 'is not needed'}`)
+      }
+
       const cancelledQueuedPlacement = makeBot()
       cancelledQueuedPlacement.entity.position = new Vec3(1.5, 64, 0.5)
       const cancelSupport = cancelledQueuedPlacement.blockAt(new Vec3(0, 63, 0))

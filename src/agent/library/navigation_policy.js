@@ -290,15 +290,24 @@ function placementNotAttempted(message) {
     return error;
 }
 
+// The server rejects a block whose cell intersects the player's bounding box.
+// `below` extends the box downward, so a body that rose out of the cell stays
+// that far above its top before the placement is sent.
+function bodyOverlapsCell(bot, cell, below = 0) {
+    const { position: p, width, height } = bot.entity;
+    const half = (Number.isFinite(width) && width > 0 ? width : 0.6) / 2;
+    const tall = Number.isFinite(height) && height > 0 ? height : 1.8;
+    return p.x + half > cell.x && p.x - half < cell.x + 1 && p.z + half > cell.z && p.z - half < cell.z + 1
+        && p.y - below < cell.y + 1 && p.y + tall > cell.y;
+}
+
 async function waitForScaffoldClearance(bot, position) {
-    const feet = () => bot.entity.position;
-    const sameColumn = () => Math.floor(feet().x) === position.x && Math.floor(feet().z) === position.z;
-    const height = Number.isFinite(bot.entity.height) && bot.entity.height > 0 ? bot.entity.height : 1.8;
-    const mustClear = sameColumn() && feet().y < position.y + NAVIGATION_SCAFFOLD_CLEARANCE_HEIGHT
-        && feet().y + height > position.y;
-    if (!mustClear) return;
-    const clear = () => !sameColumn() || feet().y >= position.y + NAVIGATION_SCAFFOLD_CLEARANCE_HEIGHT
-        || feet().y + height <= position.y;
+    // A body still rising out of the cell keeps the margin. One standing on
+    // the cell's top face does not overlap it: a bridge placement leans over
+    // the target column like that, and used to jump before every block.
+    const margin = NAVIGATION_SCAFFOLD_CLEARANCE_HEIGHT - 1;
+    if (!bodyOverlapsCell(bot, position, bot.entity.onGround ? 0 : margin)) return;
+    const clear = () => !bodyOverlapsCell(bot, position, margin);
 
     const startedAt = Date.now();
     const wait = beginOwnedWait({ phase: 'navigation', reason: 'scaffold-player-clearance',
