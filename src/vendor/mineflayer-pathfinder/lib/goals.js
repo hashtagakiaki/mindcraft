@@ -287,10 +287,9 @@ class GoalCompositeAny extends Goal {
     return min
   }
 
-  // `route` is the search node A* passes; goals that read it (blocks its path breaks) need it too.
-  isEnd (node, route) {
+  isEnd (node) {
     for (const i in this.goals) {
-      if (this.goals[i].isEnd(node, route)) return true
+      if (this.goals[i].isEnd(node)) return true
     }
     return false
   }

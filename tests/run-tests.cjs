@@ -161,13 +161,8 @@ export default function Vec3(x, y, z) {
   await write(root, 'src/vendor/mineflayer-pathfinder/index.js', `export default {
     goals: { GoalNear: class { constructor(x,y,z,range) { Object.assign(this,{x,y,z,range}) }
       heuristic(p) { return Math.max(Math.abs(p.x-this.x),Math.abs(p.y-this.y),Math.abs(p.z-this.z))-this.range }
-      isEnd(p) { return (p.x-this.x)**2+(p.y-this.y)**2+(p.z-this.z)**2 <= this.range**2 }
-    }, GoalCompositeAny: class { constructor(goals) { this.goals = goals }
-      heuristic(p) { return Math.min(...this.goals.map(goal => goal.heuristic(p))) }
-      isEnd(p, route) { return this.goals.some(goal => goal.isEnd(p, route)) }
     }, GoalFollow: class { constructor(entity, range) { (globalThis.farmScenario.followRanges ??= []).push(range); (globalThis.farmScenario.followYs ??= []).push(entity.position.y); Object.assign(this,{entity,rangeSq:range*range}); if (globalThis.farmScenario.scaffolds || globalThis.farmScenario.routableFollow) this.heuristic = p => Math.max(Math.abs(p.x-entity.position.x),Math.abs(p.y-entity.position.y),Math.abs(p.z-entity.position.z)) } }, GoalLookAtBlock: class { constructor(position, world) { Object.assign(this,{position,world}) }
       heuristic(p) { return Math.max(Math.abs(p.x-this.position.x),Math.abs(p.y-this.position.y),Math.abs(p.z-this.position.z)) }
-      isEnd(p) { return Math.hypot(p.x-this.position.x,p.y-this.position.y,p.z-this.position.z) <= 4.5 }
     } }, Movements: class { constructor() { this.blocksCantBreak=new Set(); this.maxDropDown=4; if (globalThis.farmScenario?.scaffolds) this.scafoldingBlocks=[...globalThis.farmScenario.scaffolds] }
       static isWaterFilled(block) { return block?.name === 'water' }
       safeToBreak() { return true }
@@ -238,13 +233,8 @@ class GoalCompositeAll {
   constructor(goals) { this.goals = goals; }
   heuristic(node) { return Math.max(...this.goals.map(goal => goal.heuristic(node))); }
 }
-class GoalCompositeAny {
-  constructor(goals) { this.goals = goals; }
-  heuristic(node) { return Math.min(...this.goals.map(goal => goal.heuristic(node))); }
-  isEnd(node, route) { return this.goals.some(goal => goal.isEnd(node, route)); }
-}
-class GoalLookAtBlock { constructor(position, world, options) { this.position = position; this.world = world; this.options = options; } heuristic(node) { return Math.hypot(this.position.x - node.x, this.position.z - node.z) + Math.abs(this.position.y - node.y); } isEnd(node) { return Math.hypot(this.position.x - node.x, this.position.y - node.y, this.position.z - node.z) <= 4.5; } }
-export default { goals: { GoalNear, GoalNearXZ, GoalFollow, GoalInvert, GoalCompositeAll, GoalCompositeAny, GoalLookAtBlock }, Movements: class { constructor() { this.blocksCantBreak = new Set(); } safeToBreak() { return true; } static isWaterFilled(block) { return block?.name === 'water'; } } };
+class GoalLookAtBlock { constructor(position, world, options) { this.position = position; this.world = world; this.options = options; } heuristic(node) { return Math.hypot(this.position.x - node.x, this.position.z - node.z) + Math.abs(this.position.y - node.y); } }
+export default { goals: { GoalNear, GoalNearXZ, GoalFollow, GoalInvert, GoalCompositeAll, GoalLookAtBlock }, Movements: class { constructor() { this.blocksCantBreak = new Set(); } safeToBreak() { return true; } static isWaterFilled(block) { return block?.name === 'water'; } } };
 `)
 }
 

@@ -273,10 +273,6 @@ const NAVIGATION_LANDING_WAIT_MS = 5_000;
 // More than a straight line within block reach can cross.
 const COLLECT_MAX_LINE_CLEARS = 8;
 const COLLECT_DROP_WAIT_MS = 1_000;
-// Nearest matches one approach search chooses between. Straight-line nearness ignores the cover above a
-// buried block: collecting cobblestone on grass sank a shaft to the nearest stone, then pillared out and
-// sank another (play, 2026-12-14: 31 route digs for 20 blocks).
-const COLLECT_CANDIDATES = 12;
 const ITEM_PICKUP_WAIT_MS = 750;
 // Routes drawn to one dropped item as it rolls to new cells before pickupNearbyItems gives up on it.
 const PICKUP_RETARGET_LIMIT = 3;
@@ -1716,7 +1712,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 return false;
             }
             return true;
-        }, 64, COLLECT_CANDIDATES);
+        }, 64, 1);
         let blocks = nearest(false);
         if (blocks.length === 0 && deferred) blocks = nearest(true);
 
@@ -1726,15 +1722,7 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             log(bot, stop.reason);
             break;
         }
-        const approachGoal = target => target.name.endsWith('_ore') || mc.mustCollectManually(blockType)
-            ? new pf.goals.GoalNear(target.position.x, target.position.y, target.position.z, 2)
-            : makeBlockInteractionGoal(bot, target.position);
-        const goals = new Map(blocks.map(target => [target, approachGoal(target)]));
-        // A match already in reach is taken without moving; otherwise one search reaches whichever
-        // candidate its walking, digging and scaffolding costs make cheapest.
-        const reached = () => blocks.find(target => blocktypes.includes(bot.blockAt(target.position)?.name)
-            && goals.get(target).isEnd(bot.entity.position.floored()));
-        let block = reached() ?? blocks[0];
+        const block = blocks[0];
         await bot.tool.equipForBlock(block);
         if (isLiquid) {
             const bucket = bot.inventory.findInventoryItem('bucket');
@@ -1751,36 +1739,31 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
             log(bot, stop.reason);
             return finish(false);
         }
-        const expectedDrops = target => {
-            const ids = new Set();
-            for (const drop of target.drops ?? []) {
-                const id = typeof drop === 'number' ? drop : typeof drop.drop === 'number' ? drop.drop : drop.drop?.id;
-                // minecraft-data lists "air" (item 0) for some blocks that drop nothing.
-                if (Number.isInteger(id) && id > 0) ids.add(id);
+        const expectedItemIds = new Set();
+        for (const drop of block.drops ?? []) {
+            const id = typeof drop === 'number' ? drop : typeof drop.drop === 'number' ? drop.drop : drop.drop?.id;
+            // minecraft-data lists "air" (item 0) for some blocks that drop nothing.
+            if (Number.isInteger(id) && id > 0) expectedItemIds.add(id);
+        }
+        // minecraft-data lists only gravel, but gravel can drop flint instead.
+        if (block.name === 'gravel') for (const id of itemIdsForNames(bot, ['flint'])) expectedItemIds.add(id);
+        const silkTouch = bot.heldItem?.enchants?.some(enchant => enchant.name === 'silk_touch' && enchant.lvl > 0);
+        if (silkTouch) {
+            const blockItemId = bot.registry?.itemsByName?.[block.name]?.id;
+            if (blockItemId != null) {
+                expectedItemIds.clear();
+                expectedItemIds.add(blockItemId);
             }
-            // minecraft-data lists only gravel, but gravel can drop flint instead.
-            if (target.name === 'gravel') for (const id of itemIdsForNames(bot, ['flint'])) ids.add(id);
-            const silkTouch = bot.heldItem?.enchants?.some(enchant => enchant.name === 'silk_touch' && enchant.lvl > 0);
-            if (silkTouch) {
-                const blockItemId = bot.registry?.itemsByName?.[target.name]?.id;
-                if (blockItemId != null) {
-                    ids.clear();
-                    ids.add(blockItemId);
-                }
-            }
-            const crop = CROPS[target.name];
-            for (const id of itemIdsForNames(bot, [...(crop?.produce ?? []), ...(crop ? [crop.seed] : [])])) ids.add(id);
-            return ids;
-        };
-        const expectedItemIds = expectedDrops(block);
+        }
+        const crop = CROPS[block.name];
+        for (const id of itemIdsForNames(bot, [...(crop?.produce ?? []), ...(crop ? [crop.seed] : [])])) expectedItemIds.add(id);
         if (!isLiquid && expectedItemIds.size > 0 && bot.inventory.emptySlotCount() === 0 &&
             !bot.inventory.items().some(item => expectedItemIds.has(item.type) && item.count < item.stackSize)) {
             stop = { code: 'inventory_full', reason: `Failed to collect ${blockType}: Inventory full, no room for its drops.` };
             log(bot, stop.reason);
             break;
         }
-        // Started once the target is final; the approach may reach another candidate.
-        let collectionTracker = null;
+        const collectionTracker = !isLiquid ? trackBlockCollection(bot, block, expectedItemIds) : null;
         try {
             let success = false;
             if (isLiquid) {
@@ -1798,13 +1781,9 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                 // without a deadline or cancellation; a missed entityGone hung
                 // the action until the stop watchdog restarted the bot.
                 await trackNavigationSegment(bot, async () => {
-                    if (!reached()) await goToGoal(bot, goals.size === 1 ? goals.get(block) : new pf.goals.GoalCompositeAny([...goals.values()]), movements);
-                    const arrived = reached();
-                    if (arrived && arrived !== block) {
-                        block = arrived;
-                        await bot.tool.equipForBlock(block);
-                    }
-                    collectionTracker = trackBlockCollection(bot, block, expectedDrops(block));
+                    await goToGoal(bot, block.name.endsWith('_ore') || mc.mustCollectManually(blockType)
+                        ? new pf.goals.GoalNear(block.position.x, block.position.y, block.position.z, 2)
+                        : makeBlockInteractionGoal(bot, block.position), movements);
                     await clearLineToBlock(bot, block);
                     // The target's state or the block itself may have changed during the approach.
                     const current = bot.blockAt(block.position);
@@ -1814,8 +1793,8 @@ export async function collectBlock(bot, blockType, num=1, exclude=null) {
                     }
                     // Navigation scaffolding can change the held item.
                     await bot.tool.equipForBlock(current);
-                    await trackNavigationSegment(bot, () => bot.dig(current), { workTarget: current.position });
-                });
+                    await bot.dig(current);
+                }, { workTarget: block.position });
                 if (targetGone) {
                     skipped.push(block.position);
                     continue;
