@@ -99,9 +99,17 @@ async function main() {
     })
     scenario.items = [{ name: 'raw_iron', type: 10, count: 20 }]
     const bot = createBot(scenario)
+    // An ore within the near goal is dug from where the bot stands; a farther one is approached first.
+    if (storage === 'after') {
+      bot.entity.position.x = -3
+      bot.pathfinder.goto = async function (goal) { this.goals.push(goal); bot.entity.position.x = 0 }
+    }
     assert.equal(await collectBlock(bot, 'iron_ore'), true, `pickup remains confirmed when storage occurs ${storage} it\n${bot.output}`)
-    assert.equal(bot.pathfinder.goals.length, 1)
-    assert.equal(bot.pathfinder.goals[0].range, 2, 'ore collection first uses a dig-enabled near goal')
+    if (storage === 'before') assert.equal(bot.pathfinder.goals.length, 0, 'an ore already in reach is dug without a route')
+    else {
+      assert.equal(bot.pathfinder.goals.length, 1)
+      assert.equal(bot.pathfinder.goals[0].range, 2, 'ore collection first uses a dig-enabled near goal')
+    }
   }
   // Slot movement without a playerCollect packet is not a pickup, in either update order.
   for (const destinationFirst of [true, false]) {
@@ -374,6 +382,7 @@ async function main() {
     const scenario = scenarioFor(ore(), async () => { throw new Error('unreachable target must not be dug') })
     scenario.collectBlocks.push(ore())
     const bot = createBot(scenario)
+    bot.entity.position.x = -3
     let approaches = 0
     bot.pathfinder.goto = async () => {
       approaches++
@@ -634,6 +643,7 @@ async function main() {
   {
     const scenario = scenarioFor(ore({ name: 'wheat', drops: [31] }), async () => { throw new Error('must not dig') })
     const bot = createBot(scenario)
+    bot.entity.position.x = -3
     let approaches = 0
     bot.pathfinder.goto = async () => { approaches++; throw new Error('no route') }
     assert.equal(await collectBlock(bot, 'wheat', 3), false)
@@ -726,6 +736,7 @@ async function main() {
     scenario.scaffolds = [10, 99] // 10 is the ore's drop
     scenario.items = [{ name: 'raw_iron', type: 10, count: 1, stackSize: 64 }, { name: 'dirt', type: 99, count: 1, stackSize: 64 }]
     const bot = createBot(scenario)
+    bot.entity.position.x = -3
     bot.registry.blocksByName = { iron_ore: { id: 15, drops: [10] } }
     bot.registry.items[99] = { name: 'dirt' }
     Object.assign(bot.registry.itemsByName, { raw_iron: { id: 10 }, dirt: { id: 99 } })
@@ -740,10 +751,28 @@ async function main() {
     bot.pathfinder.goto = async () => {
       routes.push({ stage: scenario.currentAir ? 'pickup' : 'approach', scaffolds: active.scafoldingBlocks })
       if (scenario.currentAir) dropLeft = false
+      else bot.entity.position.x = 0
     }
     assert.equal(await collectBlock(bot, 'iron_ore'), true, bot.output)
     assert.deepEqual(routes, [{ stage: 'approach', scaffolds: [99] }, { stage: 'pickup', scaffolds: [99] }],
       `collection routes never scaffold with the collected item\n${bot.output}`)
+  }
+
+  // One search chooses among the nearest matches: the bot digs whichever its route reached, not the
+  // straight-line nearest (play 2026-12-14: shafts to buried stone under grass, 31 route digs for 20).
+  {
+    const near = ore()
+    const far = { ...ore(), position: { x: 6, y: 0, z: 0, offset(dx, dy, dz) { return { x: 6 + dx, y: dy, z: dz } } } }
+    const dug = []
+    const scenario = { collectBlocks: [near, far], currentAir: false }
+    scenario.dig = async block => { dug.push(block.position.x); spawnAndPickup(bot, droppedItem(10, block.position.x + 0.5)); scenario.currentAir = true }
+    const bot = createBot(scenario)
+    bot.entity.position.x = -6
+    bot.pathfinder.goto = async function (goal) { this.goals.push(goal); bot.entity.position.x = 7 }
+    assert.equal(await collectBlock(bot, 'iron_ore'), true, bot.output)
+    assert.equal(bot.pathfinder.goals.length, 1)
+    assert.deepEqual(bot.pathfinder.goals[0].goals.map(goal => goal.x), [1, 6], 'one search toward every candidate')
+    assert.deepEqual(dug, [6], 'the candidate the route reached is dug')
   }
 
   console.log('mining integration tests passed')
