@@ -478,6 +478,27 @@ async function main() {
     assert.deepEqual(goals.map(position => [position.x, position.y]), [[1.5, 0], [2.5, -1]], 'the second route targets the new landing cell')
     assert.match(bot.output, /Picked up 1 items/)
   }
+  // An item at rest within the pickup box is collected without a route; one that is not then gets a route.
+  for (const collectsInPlace of [true, false]) {
+    const scenario = scenarioFor(ore(), async () => {})
+    scenario.routableFollow = true
+    const bot = createBot(scenario)
+    bot.entity.position.distanceTo = () => 1
+    const beside = { id: 93, name: 'item', position: { x: 1.2, y: 0.1, z: 0.5 } }
+    let picked = false
+    const goals = []
+    bot.nearestEntity = predicate => !picked && predicate(beside) ? beside : null
+    bot.entities = entitiesOf(() => picked ? [] : [beside])
+    bot.blockAt = position => ({ name: position.y < 0 ? 'stone' : 'air', type: 0, position, boundingBox: position.y < 0 ? 'block' : 'empty' })
+    const collect = () => { bot.emit('playerCollect', bot.entity, beside); picked = true }
+    bot.pathfinder.goto = async goal => { goals.push(goal.entity.position.x); collect() }
+    assert.equal(await withAcceleratedClock(() => {
+      if (collectsInPlace) setTimeout(collect, 300)
+      return pickupNearbyItems(bot)
+    }), true)
+    assert.deepEqual(goals, collectsInPlace ? [] : [1.2], collectsInPlace ? 'a drop within the pickup box needs no route' : 'a drop not collected in place is routed to')
+    assert.match(bot.output, /Picked up 1 items/)
+  }
   // An item that stays put after its route is skipped once, and the next item is still picked up.
   {
     const scenario = scenarioFor(ore(), async () => {})

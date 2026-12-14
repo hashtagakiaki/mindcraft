@@ -1879,6 +1879,14 @@ function dropLandingPosition(bot, item) {
     return new Vec3(x, Math.min(item.position.y, y), z);
 }
 
+// Vanilla collects an item whose box touches the player's box grown by 1 sideways and 0.5 up and down
+// (player half-width 0.3, height 1.8). The item's own 0.125 half-width is left as margin.
+function withinPickupBox(bot, position) {
+    const feet = bot.entity.position;
+    return Math.abs(position.x - feet.x) < 1.3 && Math.abs(position.z - feet.z) < 1.3
+        && position.y > feet.y - 0.5 && position.y < feet.y + 2.3;
+}
+
 export async function pickupNearbyItems(bot, movements = null) {
     /**
      * Pick up all nearby items.
@@ -1905,15 +1913,21 @@ export async function pickupNearbyItems(bot, movements = null) {
         pickup: while (nearestItem) {
             const item = nearestItem;
             let landing = dropLandingPosition(bot, item);
+            // A drop that comes to rest within the pickup box is collected where the bot stands. Walking into
+            // the mined cell beside the feet dug the dirt above it for headroom, one per stone, when collecting
+            // stone under grass (movement bench surface-cobblestone: 22 route digs for 20 blocks).
+            let route = !withinPickupBox(bot, landing);
             for (;;) {
                 // Range 1 can stop at the rim of a mined hole, outside the pickup box of
                 // an item at its bottom, so enter the item's own cell. An item resting on
                 // a partial block (farmland, slab) shares that block's cell; standing on
                 // top is within range 1, while range 0 would dig the block out.
                 const itemCellBlocked = bot.blockAt(landing)?.boundingBox === 'block';
-                routeCounts.set(item.id, (routeCounts.get(item.id) ?? 0) + 1);
-                // collectBlock passes its movements so pickups do not scaffold with the collected item either.
-                await goToGoal(bot, new pf.goals.GoalFollow({ position: landing }, itemCellBlocked ? 1 : 0), movements);
+                if (route) {
+                    routeCounts.set(item.id, (routeCounts.get(item.id) ?? 0) + 1);
+                    // collectBlock passes its movements so pickups do not scaffold with the collected item either.
+                    await goToGoal(bot, new pf.goals.GoalFollow({ position: landing }, itemCellBlocked ? 1 : 0), movements);
+                }
                 // A fresh drop cannot be picked up for its first 10 ticks, and the route to its landing
                 // cell can finish while it is still falling there.
                 const pickupDeadline = Date.now() + ITEM_PICKUP_WAIT_MS;
@@ -1932,6 +1946,11 @@ export async function pickupNearbyItems(bot, movements = null) {
                 }
                 // The drop rolled on while the bot walked to where it first came to rest: route to its cell now.
                 const moved = dropLandingPosition(bot, item);
+                if (!route) {
+                    route = true;
+                    landing = moved;
+                    continue;
+                }
                 if (!sameBlock(moved, landing) && routeCounts.get(item.id) < PICKUP_RETARGET_LIMIT) {
                     landing = moved;
                     continue;
