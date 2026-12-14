@@ -914,6 +914,18 @@ async function main() {
     const readyCraft = await runCraftItem('wooden_pickaxe', { oak_planks: 3, stick: 2 }, { table: tableBlock })
     assert.deepEqual([readyCraft.result.ok, readyCraft.result.craftedIntermediates, readyCraft.result.consumedItems], [true, [], { oak_planks: 3, stick: 2 }],
       'a craft that can run at once is only the target craft')
+    // Scaffold blocks the route to the table places are not ingredients: the approach (whose interaction check
+    // reads navigation.interaction) uses three dirt here, as the route out of a mining shaft did.
+    const scaffoldBot = craftBot({ held: { cobblestone: 3, stick: 2, dirt: 3, crafting_table: 0 }, wood: true, table: tableBlock })
+    let scaffolded = false
+    Object.defineProperty(scaffoldBot.navigation, 'interaction', { get() {
+      if (!scaffolded) { scaffolded = true; scaffoldBot.navigation.inventory = { ...scaffoldBot.navigation.inventory, dirt: 0 } }
+      return null
+    } })
+    const scaffoldOwner = ownership.createOperationContext({ id: 'craft-scaffold-approach', controller: new AbortController() }, { bot: scaffoldBot }, { intentEpoch: 0 })
+    const scaffoldCraft = await ownership.runOwnedOperation(scaffoldOwner, () => createNativeSdk({ bot: scaffoldBot, skills }).skills.craftItem({ itemName: 'stone_pickaxe' }))
+    assert.deepEqual([scaffoldCraft.ok, scaffoldBot.navigation.inventory.dirt, scaffoldCraft.consumedItems], [true, 0, { cobblestone: 3, stick: 2 }],
+      'dirt placed on the approach is not reported as consumed by the recipe')
 
     // The real 1.21.1 recipes: a bed or wool can also be re-dyed from another color, which is itself a whole
     // bed or wool to craft, so a missing one is reported as its base materials, not as the other color.

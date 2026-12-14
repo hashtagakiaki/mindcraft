@@ -837,12 +837,15 @@ function lastChildFailure() {
 
 export async function craftItem(bot, itemName, quantity=1) {
     if (!Number.isSafeInteger(quantity) || quantity < 1) throw new TypeError('craftItem quantity must be a positive safe integer');
-    const before = world.getInventoryCounts(bot);
     const craftedIntermediates = [];
+    // Ingredients each recipe execution used, observed around the craft itself, so blocks the route to a table
+    // places or picks up are not counted as ingredients.
+    const recipeUse = {};
     let madeItems = 0;
 
     const craftRecipeOnce = async (name, count, intermediate) => {
         const result = await craftRecipe(bot, name, 1, { details: true, quantity: count });
+        for (const [item, used] of Object.entries(result?.consumedItems ?? {})) recipeUse[item] = (recipeUse[item] ?? 0) + used;
         const confirmed = result?.confirmedQuantity ?? 0;
         if (intermediate && confirmed > 0) {
             madeItems += confirmed;
@@ -881,10 +884,10 @@ export async function craftItem(bot, itemName, quantity=1) {
     };
 
     const result = await autoCraft(itemName, quantity, []);
-    const after = world.getInventoryCounts(bot);
-    const consumedItems = Object.fromEntries(Object.entries(before)
-        .filter(([name, count]) => name !== itemName && (after[name] ?? 0) < count)
-        .map(([name, count]) => [name, count - (after[name] ?? 0)]));
+    // Net of the intermediates crafted: planks made from logs and then used are not a consumption of planks.
+    const consumedItems = Object.fromEntries(Object.entries(recipeUse)
+        .map(([name, used]) => [name, used - (craftedIntermediates.find(crafted => crafted.itemName === name)?.confirmedQuantity ?? 0)])
+        .filter(([name, used]) => name !== itemName && used > 0));
     const outcome = result === false
         ? { itemName, requestedQuantity: quantity, confirmedQuantity: 0, remainingQuantity: quantity, ...lastChildFailure(), ok: false, status: 'failed' }
         : result;
