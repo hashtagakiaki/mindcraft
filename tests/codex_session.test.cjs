@@ -197,6 +197,18 @@ async function main() {
     assert.equal(projectedOperation.operationSettlement, 'settled')
     assert.equal(projectedOperation.trackingScope, 'public SDK only')
     assert.equal(rawOperation.observed.items.length, 4, 'raw diagnostics remain unchanged')
+    const timedCall = { id: 'child', parentCallId: 'parent', startedAt: 'start', endedAt: 'end',
+      status: 'returned_false', result: { ok: false, code: 'route_failed' },
+      waits: [{ status: 'settled' }, { status: 'stalled', reason: 'no_progress' }] }
+    const change = { taskId: 'task', actionId: 4, callId: 'child', quantity: 2, observedAt: 'now' }
+    const compact = modelOperationResult({ taskId: 'task', actionId: 4, skillResults: [timedCall],
+      confirmedChanges: [change], unconfirmedChanges: [{ ...change, actionId: 3 }] })
+    assert.deepEqual(compact.skillResults, [{ id: 'child', parentCallId: 'parent', status: 'returned_false',
+      result: timedCall.result, waits: [timedCall.waits[1]] }])
+    assert.deepEqual(compact.confirmedChanges, [{ callId: 'child', quantity: 2, observedAt: 'now' }])
+    assert.equal(compact.unconfirmedChanges[0].actionId, 3)
+    assert.equal(timedCall.waits.length, 2)
+    assert.equal(change.taskId, 'task')
     await until(() => agent.coder.code_template && agent.coder.code_lint_template)
     const syncQuery = await agent.actions.runAction('sync-query',
       () => agent.coder.executeCode('const p = world.getPosition(); log(bot, JSON.stringify(p));'), { timeout: 0 })
@@ -1296,7 +1308,9 @@ Agent.prototype.start = async function() {
     assert.equal(resumedStart.instructionsFile, 'src/process/codex/AGENTS.md')
     assert.equal(resumedStart.capabilities.execution_window_ms, 45000)
     assert.equal(resumedStart.capabilities.sdk_stops_on_failure, true)
-    assert.equal(resumedStart.capabilities.navigation_edits, false)
+    assert.equal(Object.hasOwn(resumedStart.capabilities, 'navigation_edits'), false, 'route permissions depend on the method')
+    assert.doesNotMatch(resumedStart.input, /SDK DOCUMENTATION|Signature: world\./)
+    assert.equal(resumedStart.input.split('LATEST_REQUEST_MARKER').length, 2, 'request appears only in current context')
     assert.match(persistentTraces.find(row => row.taskId === 'persistent-second' && row.type === 'turn_input').input, /CURRENT CAPABILITIES/)
     for (const scope of [{ ...savedThread.scope, bot: 'Other' }, { ...savedThread.scope, worldId: 'another-world' },
       { ...savedThread.scope, model: 'another-model' }, { ...savedThread.scope, sdk: 'changed-sdk' }]) {
@@ -1334,7 +1348,12 @@ Agent.prototype.start = async function() {
         assert.match(readDocumentation('vision_lookAtPosition'), /position/)
         assert.throws(() => readDocumentation('unknown'), /Unknown SDK/)
       },
-      runTurn: async () => {
+      runTurn: async input => {
+        for (const method of ['getPosition', 'getInventoryCounts', 'getNearestBlocks', 'getNearbyBlockTypes', 'getNearbyEntities', 'inspectBlockAt']) {
+          assert.ok(input.includes(readDocumentation('world_' + method)), 'initial documentation matches the runtime registry')
+        }
+        assert.doesNotMatch(input, /Signature: vision\.|Native execution:/)
+        assert.ok(input.indexOf('CURRENT OBSERVATION:') > input.indexOf('HISTORY'))
         const result = await execute('log(bot, JSON.stringify(await vision.lookAtPosition({position:{x:1,y:64,z:3}})));')
         assert.equal(result.success, true)
         assert.match(result.message, /Screenshot attached/)
@@ -1551,7 +1570,8 @@ Agent.prototype.start = async function() {
           clockOffset = 301000
           const resumed = await prepareResult(result)
           longInputs.push(resumed.contentItems[0].text)
-          await prepareResult({ documentation: 'fixture SDK documentation' })
+          const doc = await prepareResult({ documentation: 'fixture SDK documentation' })
+          assert.equal(doc.contentItems[0].text, 'fixture SDK documentation')
         }
         return { messages: ['long task completed'] }
       }
@@ -1839,24 +1859,38 @@ Agent.prototype.start = async function() {
     assert.equal(mainAgent.actions.userStopped, true, 'literal Stop remains available')
     // Resumed decisions retain the accepted operator request and current budgets.
     const ruleAgent = makeAgent('RequestContext')
+    ruleAgent.currentTaskId = 'request-context-task'
     let turnCount = 0
     const inputs = []
     const acceptedRequest = { role: 'user', content: 'Complete the original requested outcome.' }
     ruleAgent.history.getHistory = () => [acceptedRequest]
-    const ruleRuntime = new CodexRuntime(ruleAgent, { makeSession: ({ execute }) => ({
+    const ruleRuntime = new CodexRuntime(ruleAgent, { makeSession: ({ execute, prepareResult }) => ({
       open: async () => {},
-      runTurn: async input => { inputs.push(input); turnCount++; if (turnCount === 1) { ruleAgent.history.getHistory = () => [{ role: 'system', content: 'Later operation context.' }]; return { operation: execute('await Promise.resolve();'), messages: [] } } return { operation: null, messages: ['done'] } },
+      runTurn: async input => {
+        inputs.push(input)
+        if (++turnCount === 1) {
+          ruleAgent.history.getHistory = () => [{ role: 'system', content: 'Later operation context.' }]
+          assert.equal(ruleRuntime.acceptSystemEvent('New observation during documentation read').accepted, true)
+          const doc = (await prepareResult({ documentation: 'fixture documentation' })).contentItems[0].text
+          assert.match(doc, /New observation during documentation read/)
+          assert.doesNotMatch(doc, /CURRENT OPERATOR REQUEST|CURRENT CAPABILITIES/)
+          assert.equal(JSON.parse(doc.split('CURRENT BUDGET: ')[1]).hostDecisionsUsed, 2)
+          return { operation: execute('await Promise.resolve();'), messages: [] }
+        }
+        return { operation: null, messages: ['done'] }
+      },
       close: async () => {}
     }) })
     ruleAgent.codexRuntime = ruleRuntime
     await until(() => ruleAgent.coder.code_template && ruleAgent.coder.code_lint_template)
-    assert.equal(await ruleRuntime.run('operator', () => true), true)
+    assert.equal(await ruleRuntime.run('operator', () => true, ruleAgent.currentTaskId), true)
     const resumedRequest = inputs[1].split('CURRENT OPERATOR REQUEST (still active):\n')[1].split('\nCURRENT CAPABILITIES:')[0]
     const readTask = text => JSON.parse(text.split('CURRENT TASK:\n')[1].split('\n')[0])
     const firstTask = readTask(inputs[0]), nextTask = readTask(inputs[1])
     assert.equal(firstTask.self.name, 'RequestContext')
     assert.equal(firstTask.budget.hostDecisionsUsed, 1)
-    assert.equal(nextTask.budget.hostDecisionsUsed, 2)
+    assert.equal(nextTask.budget.hostDecisionsUsed, 3)
+    assert.doesNotMatch(inputs[1], /New observation during documentation read|Signature: world\./)
     assert.equal(nextTask.budget.remainingOperations, firstTask.budget.remainingOperations - 1)
     assert.ok(nextTask.budget.remainingMs <= firstTask.budget.remainingMs)
     assert.match(inputs[0], /"native_peer_messages":false/)

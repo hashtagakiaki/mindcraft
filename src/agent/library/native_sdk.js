@@ -170,7 +170,7 @@ w('getNearestBlocks', {
     blockTypes: field('strings', { default: null, nullable: true, description: 'Omission searches all non-air block IDs.' }),
     predicate: optional(field('function', { description: 'Block => boolean; exclusive with blockTypes. It may see palette Blocks without position first, so return true for a name match when block.position is absent.' })),
     radius: radius(8), limit: positiveInt({ default: 10000 }),
-}, 'Synchronously return nearest observed Blocks, ordered by distance; none found returns []. Default radius is 8: pass radius explicitly for wider searches. Use limit:1 and [0] for the nearest one. Unloaded targets remain unknown.', a => [a.blockTypes, a.radius, a.limit], { constraint: (a, fail) => {
+}, 'Synchronously return nearest observed Blocks, ordered by distance; none found returns []. Use limit:1 and [0] for the nearest one. Unloaded targets remain unknown.', a => [a.blockTypes, a.radius, a.limit], { constraint: (a, fail) => {
     if (has(a, 'predicate') && a.blockTypes !== null) fail('predicate', 'omitted when blockTypes is supplied; use one search selector');
 } });
 w('getNearbyEntities', { radius: radius(16) }, 'Synchronously return observed Entity references ordered by distance.', a => [a.radius]);
@@ -178,7 +178,7 @@ w('getNearestEntityWhere', { predicate: field('function'), radius: radius(16) },
 w('getNearbyPlayers', { radius: radius(16) }, 'Synchronously return nearby player Entity references, excluding this bot.', a => [a.radius]);
 w('getVillagerProfession', { entity: field('object') }, 'Synchronously read profession metadata from an observed Entity; no bot is needed internally. Returns a string.', a => [a.entity], { bindBot: false });
 for (const [name, description] of [
-    ['getInventoryCounts', 'Synchronously return inventory counts summed across slots and keyed by item name.'],
+    ['getInventoryCounts', 'Synchronously return counts by item name across all inventory slots, including equipment and crafting slots.'],
     ['getCraftableItems', 'Synchronously list recipes currently craftable with inventory/table.'],
     ['getPosition', 'Synchronously return this bot’s current Vec3 position; y is vertical.'],
     ['getNearbyEntityTypes', 'Synchronously list distinct nearby entity names (within 16 blocks).'],
@@ -354,8 +354,6 @@ function validateInput(definition, callArgs, config) {
 }
 
 const availability = Object.freeze({
-    skills: 'Host-bound bot and current owned operation; existing cancellation, false-mode and server-confirmation rules apply.',
-    world: 'Host-bound bot; observations retain synchronous return values.',
     places: 'settings.place_memory_enabled, configured place_world_id and available place store.',
     vision: 'settings.allow_vision and native owned task. Captures attach JPEG directly to operation results (up to four images, each at most 2 MiB). Interpret images yourself; no separate vision_model is required.',
     diagnostics: 'Native runtime and configured place_world_id; absent scope/record returns available:false.',
@@ -368,11 +366,19 @@ export function getNativeSdkDocs(config = {}) {
     return definitions.map(definition => {
         const fields = Object.entries(definition.fields).map(([key, descriptor]) => {
             const requirement = has(descriptor, 'default') && descriptor.default !== undefined ? `default ${JSON.stringify(effectiveDefault(descriptor, config))}` : descriptor.optional ? 'optional' : 'required';
-            return `${key}: ${expected(descriptor, config)}; ${requirement}${descriptor.description ? `. ${descriptor.description}` : ''}.`;
+            return `${key}: ${expected(descriptor, config)}; ${requirement}.${descriptor.description ? ` ${descriptor.description}` : ''}`;
         });
         const policy = definition.navigationPolicy
             ? `\nFixed implicit-route policy: allowDig=${definition.navigationPolicy.allowDig}, scaffold=${definition.navigationPolicy.scaffold}. This policy applies to this skill's movement and plugin pathing; work targets retain the skill's own permissions.` : '';
-        return `${definition.namespace}.${definition.name}\nSignature: ${signature(definition)}. Host binds the bot; pass only one named object. ${Object.keys(definition.fields).length ? Object.values(definition.fields).every(d => d.optional || has(d, 'default')) ? 'Input may be omitted; defaults apply.' : 'Required fields must be supplied.' : 'Accepts () or ({}).'}\n${definition.description}${policy}\n${fields.join('\n')}\nNative execution: actions without a domain result return {ok,status,code?,reason?,...observed details}; quantity results add unit, requestedQuantity, confirmedQuantity and remainingQuantity (null when unknown). minecraft_execute stops on action error/ok:false and keeps that result in sdkFailure; queries remain data. Failure blocks further SDK calls even after catch or omitted await. The host owns cancellation and execution_window_ms yielding. These guarantees cover SDK calls.\nExample: ${example(definition, config)}\nRuntime availability: ${availability[definition.namespace]}\nSearch-radius defaults are capped by max_search_radius (${searchLimit(config)}). Invalid input throws SdkArgumentError (INVALID_ARGUMENT) before this method calls the internal SDK. Raw bot/plugin access is outside this guarantee.`;
+        const available = availability[definition.namespace];
+        return [
+            `${definition.namespace}.${definition.name}`,
+            `Signature: ${signature(definition)}`,
+            definition.description + policy,
+            ...fields,
+            ...(fields.length ? [`Example: ${example(definition, config)}`] : []),
+            ...(available ? [`Runtime availability: ${available}`] : []),
+        ].join('\n');
     });
 }
 

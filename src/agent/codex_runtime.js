@@ -22,7 +22,12 @@ const MAX_NATIVE_INBOX_MESSAGES = 32;
 const MAX_NATIVE_DEDUPE_IDS = 256;
 const MAX_OPERATION_IMAGES = 4;
 const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
-const NATIVE_CONTEXT_PROTOCOL = 11;
+const NATIVE_CONTEXT_PROTOCOL = 12;
+// Frequently consulted observation docs are supplied once, from the same registry as deferred reads.
+const INITIAL_OBSERVATION_METHODS = [
+    'world.getPosition', 'world.getInventoryCounts', 'world.getNearestBlocks',
+    'world.getNearbyBlockTypes', 'world.getNearbyEntities', 'world.inspectBlockAt',
+];
 const PROCESS_RUN_ID = randomUUID();
 
 export function validateCodexRuntime(profile) {
@@ -126,7 +131,20 @@ export function modelObservation({ items = [], equipment = [], ...state }) {
 
 export function modelOperationResult(result) {
     const projected = { ...result };
-    // Preserve outcome/failure/partial-change evidence. Omit only empty operational auxiliaries.
+    // The trace keeps raw timings and wait telemetry. Keep abnormal waits and every call outcome here.
+    if (result.skillResults) projected.skillResults = result.skillResults.map(({ startedAt, endedAt, waits, ...call }) => {
+        const relevant = waits?.filter(wait => !['settled', 'confirmed', 'cleared'].includes(wait.status));
+        if (relevant?.length) call.waits = relevant;
+        return call;
+    });
+    for (const key of ['confirmedChanges', 'unconfirmedChanges']) {
+        if (result[key]) projected[key] = result[key].map(event => {
+            const change = { ...event };
+            if (change.taskId === result.taskId) delete change.taskId;
+            if (change.actionId === result.actionId) delete change.actionId;
+            return change;
+        });
+    }
     for (const key of ['reason', 'stopRequestedPhase', 'watchdogAtPhase']) {
         if (projected[key] === null) delete projected[key];
     }
@@ -783,16 +801,20 @@ export class CodexRuntime {
                     native_peer_messages: !!(connected && this._taskScope.isCurrent()),
                     operator_task_context: !!(connected && this._taskScope.isCurrent()),
                     max_search_radius: config.max_search_radius, execution_window_ms: config.execution_window_ms,
-                    sdk_stops_on_failure: true, navigation_edits: false };
+                    sdk_stops_on_failure: true };
             };
-            const decisionContext = () => '\nCURRENT CAPABILITIES:\n' + JSON.stringify(currentCapabilities())
-                + '\nCURRENT TASK:\n' + JSON.stringify({ self: { name: agent.name }, taskId,
-                    budget: { remainingMs: config.task_budget_ms === null ? null : Math.max(0, config.task_budget_ms - (Date.now() - acceptedAt)),
-                        remainingOperations: config.max_operations === null ? null : Math.max(0, config.max_operations - operationCount),
-                        hostDecisionsUsed: turnCount, remainingHostDecisions: config.max_turns === null ? null : Math.max(0, config.max_turns - turnCount) } });
+            const budget = () => ({
+                remainingMs: config.task_budget_ms === null ? null : Math.max(0, config.task_budget_ms - (Date.now() - acceptedAt)),
+                remainingOperations: config.max_operations === null ? null : Math.max(0, config.max_operations - operationCount),
+                hostDecisionsUsed: turnCount,
+                remainingHostDecisions: config.max_turns === null ? null : Math.max(0, config.max_turns - turnCount),
+            });
             if (!current()) return false;
             const turns = agent.history.getHistory();
             const operatorRequest = JSON.stringify(turns.at(-1));
+            const decisionContext = () => '\nCURRENT OPERATOR REQUEST (still active):\n' + operatorRequest
+                + '\nCURRENT CAPABILITIES:\n' + JSON.stringify(currentCapabilities())
+                + '\nCURRENT TASK:\n' + JSON.stringify({ self: { name: agent.name }, taskId, budget: budget() });
             const prepareResult = async result => {
                 if (!current()) throw new Error('Stale task tool result');
                 if (config.max_turns !== null && turnCount >= config.max_turns) {
@@ -800,11 +822,14 @@ export class CodexRuntime {
                     throw new Error('Task model decision budget reached');
                 }
                 turnCount++;
-                const input = this._appendNativeInbox(
-                    'Settled tool result.\nCURRENT OPERATOR REQUEST (still active):\n' + operatorRequest + decisionContext() + '\n'
-                    + (result.documentation ? 'SDK DOCUMENTATION RESULT:\n' : 'COMPLETED OPERATION RESULT:\n') + JSON.stringify(modelOperationResult(result))
-                    + (result.operationsWithoutProgress >= 3
-                        ? '\nPROGRESS REVIEW: Recent operations have no confirmed gameplay progress. Queries may provide useful new information; identify what was learned. If the same state is only being rechecked, choose a different action or independent prerequisite within the original task. An operation succeeding is not goal completion. This is feedback, not an operation limit or permission restriction.' : ''), this._takeNativeInbox());
+                // A single functions.exec can read several docs. Do not repeat the task for each method.
+                const body = result.documentation
+                    ? result.documentation + (config.task_budget_ms !== null || config.max_turns !== null
+                        ? '\nCURRENT BUDGET: ' + JSON.stringify(budget()) : '')
+                    : decisionContext() + '\nCOMPLETED OPERATION RESULT:\n' + JSON.stringify(modelOperationResult(result))
+                        + (result.operationsWithoutProgress >= 3
+                            ? '\nPROGRESS REVIEW: 観測で新たに分かったことを使い、同じ確認が続くなら別の行動や準備へ進む。' : '');
+                const input = this._appendNativeInbox(body, this._takeNativeInbox());
                 if (!current()) throw new Error('Stale task tool result');
                 record('tool_result', { input, images: this.images?.length ?? 0 });
                 const images = this.images ?? [];
@@ -833,20 +858,28 @@ export class CodexRuntime {
                 const saved = await agent.history.checkpointCodexThread(this.session.threadId, scope);
                 record('thread_checkpoint', { saved: saved?.saved === true, threadId: this.session.threadId });
             }
-            let input = 'Conversation context and older memory (historical, not current state):\n' + JSON.stringify({ previousTaskDiagnostic: this.previousTaskDiagnostic.available
-                ? { available: true, taskId: this.previousTaskDiagnostic.snapshot.taskId, updatedAt: this.previousTaskDiagnostic.snapshot.updatedAt, status: this.previousTaskDiagnostic.snapshot.status }
-                : this.previousTaskDiagnostic, memory: this.session.resumed ? undefined : agent.history.memory,
-                turns: inputTurns,
-                observed: modelObservation(observedState(agent.bot, agent.getObservationScope?.())) });
-            record('task_start', { instructionsFile: 'src/process/codex/AGENTS.md', capabilities: currentCapabilities(), input });
+            const history = {
+                previousTaskDiagnostic: this.previousTaskDiagnostic.available
+                    ? { available: true, taskId: this.previousTaskDiagnostic.snapshot.taskId, updatedAt: this.previousTaskDiagnostic.snapshot.updatedAt, status: this.previousTaskDiagnostic.snapshot.status }
+                    : this.previousTaskDiagnostic,
+                memory: this.session.resumed ? undefined : agent.history.memory,
+                turns: JSON.stringify(inputTurns.at(-1)) === operatorRequest ? inputTurns.slice(0, -1) : inputTurns,
+            };
+            let input = 'HISTORY (not current state):\n' + JSON.stringify(history);
+            if (!this.session.resumed) {
+                input += '\nSDK DOCUMENTATION (already provided):\n'
+                    + INITIAL_OBSERVATION_METHODS.map(method => sdk.readDocumentation(method.replace('.', '_'))).join('\n\n');
+            }
+            input += '\nCURRENT OBSERVATION:\n' + JSON.stringify({ observed: modelObservation(observedState(agent.bot, agent.getObservationScope?.())) });
             while (current()) {
                 if (config.max_turns !== null && turnCount >= config.max_turns) {
                     reachBudget('thread-turns');
                     break;
                 }
                 turnCount++;
-                input = this._appendNativeInbox(input + '\nCURRENT OPERATOR REQUEST (still active):\n' + operatorRequest + decisionContext(), this._takeNativeInbox());
+                input = this._appendNativeInbox(input + decisionContext(), this._takeNativeInbox());
                 if (!current()) return false;
+                if (turnCount === 1) record('task_start', { instructionsFile: 'src/process/codex/AGENTS.md', capabilities: currentCapabilities(), input });
                 record('turn_input', { input });
                 const turn = await this.session.runTurn(input, { goalObjective: config.goals ? operatorRequest : null });
                 if (!current()) return false;
